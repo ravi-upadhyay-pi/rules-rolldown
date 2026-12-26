@@ -1,8 +1,40 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
 [workspace]
 resolver = "2"
 members = [
+    "oxc_resolve",
+    "oxc_depcheck",
     "rolldown_plugin",
     "rolldown_runner",
     "plugins/oxc_banner_plugin",
     "plugins/oxc_define_plugin",
+    "plugins/rolldown_plugin_html",
 ]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1.0"
+arcstr = "1.2"
+clap = { version = "4.5", features = ["derive"] }
+oxc_allocator = "=0.144.0"
+oxc_ast = "=0.144.0"
+oxc_ast_visit = "=0.144.0"
+oxc_parser = "=0.144.0"
+oxc_semantic = "=0.144.0"
+oxc_span = "=0.144.0"
+oxc_transformer_plugins = "=0.144.0"
+rolldown = "=1.2.4"
+rolldown_common = "=1.2.4"
+rolldown_error = "=1.2.4"
+rolldown_plugin = "=1.2.4"
+rustc-hash = "2.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.20"
+tokio = { version = "1.50", features = ["rt-multi-thread", "rt", "macros", "time", "net", "io-util"] }

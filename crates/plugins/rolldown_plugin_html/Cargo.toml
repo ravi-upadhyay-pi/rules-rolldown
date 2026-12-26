@@ -1,0 +1,13 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "rolldown_plugin_html"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rules_rolldown_plugin = { path = "../../rolldown_plugin" }
+serde.workspace = true

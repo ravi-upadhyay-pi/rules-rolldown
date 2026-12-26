@@ -1,0 +1,23 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["BUCK", "Cargo.toml"])
+
+rust_library(
+    name = "oxc_resolve",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "oxc_resolve_test",
+    crate = ":oxc_resolve",
+    deps = all_crate_deps(normal_dev = True),
+)

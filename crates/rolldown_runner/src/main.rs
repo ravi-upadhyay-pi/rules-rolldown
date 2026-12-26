@@ -1,7 +1,6 @@
-fn main() {
-    let args = std::env::args().skip(1);
-    if let Err(err) = rolldown_runner::run_cli_with_plugins(args, Vec::new()) {
-        eprintln!("{err}");
-        std::process::exit(1);
-    }
+// Copyright 2026 Google LLC.
+// SPDX-License-Identifier: Apache-2.0
+
+fn main() -> anyhow::Result<()> {
+    rolldown_runner::cli_main(rolldown_runner::PluginRegistry::new())
 }
