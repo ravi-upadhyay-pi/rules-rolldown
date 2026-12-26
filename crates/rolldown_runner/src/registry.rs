@@ -1,4 +1,6 @@
-use crate::scoped_plugin::{PluginScope, PluginUsageTracker, ScopedPlugin};
+use crate::scoped_plugin::{
+    BundleScope, PluginScope, PluginScopeMode, PluginUsageTracker, ScopedPlugin,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use rolldown_plugin::{Plugin, Pluginable};
 use rustc_hash::FxHashMap;
@@ -17,10 +19,9 @@ pub struct InstantiatedPlugin {
 type PluginFactoryFn = fn(
     plugin_id: &'static str,
     options: &Value,
-    scope: Option<PluginScope>,
+    scope: PluginScopeMode,
     short_by_fs: Arc<FxHashMap<PathBuf, String>>,
     track_usage: bool,
-    scope_label: String,
 ) -> Result<InstantiatedPlugin>;
 
 /// Registry mapping canonical `plugin_id` strings to concrete Rust `Plugin` factories.
@@ -47,26 +48,20 @@ impl PluginRegistry {
         plugin_id: &'static str,
     ) -> Result<()> {
         let type_id = TypeId::of::<P>();
-        let factory: PluginFactoryFn = |id, opts, scope, short_by_fs, track_usage, scope_label| {
+        let factory: PluginFactoryFn = |id, opts, scope, short_by_fs, track_usage| {
             let normalized = if opts.is_null() {
                 Value::Object(serde_json::Map::new())
             } else {
                 opts.clone()
             };
+            let scope_label = scope.label().to_string();
             let inner: P = serde_json::from_value(normalized).with_context(|| {
                 format!(
                     "failed to deserialize options for plugin '{id}' on '{scope_label}': {opts}"
                 )
             })?;
-            let (wrapped, tracker) = ScopedPlugin::new_with_options(
-                id,
-                opts,
-                inner,
-                scope,
-                short_by_fs,
-                track_usage,
-                scope_label,
-            );
+            let (wrapped, tracker) =
+                ScopedPlugin::new_with_options(id, opts, inner, scope, short_by_fs, track_usage);
             Ok(InstantiatedPlugin {
                 plugin: Arc::new(wrapped),
                 tracker,
@@ -94,22 +89,21 @@ impl PluginRegistry {
         ids
     }
 
-    /// Instantiates a bundle-level (unscoped) plugin from the registry.
+    /// Instantiates a bundle-level plugin excluded from loading or transforming library-owned files.
     pub fn instantiate_bundle(
         &self,
         plugin_id: &str,
         options: &Value,
+        scope: BundleScope,
         short_by_fs: Arc<FxHashMap<PathBuf, String>>,
         track_usage: bool,
-        target_label: &str,
     ) -> Result<InstantiatedPlugin> {
         self.instantiate(
             plugin_id,
             options,
-            None,
+            PluginScopeMode::BundleExcludeLibs(scope),
             short_by_fs,
             track_usage,
-            target_label,
         )
     }
 
@@ -122,14 +116,12 @@ impl PluginRegistry {
         short_by_fs: Arc<FxHashMap<PathBuf, String>>,
         track_usage: bool,
     ) -> Result<InstantiatedPlugin> {
-        let label = scope.label.clone();
         self.instantiate(
             plugin_id,
             options,
-            Some(scope),
+            PluginScopeMode::LibraryAllowlist(scope),
             short_by_fs,
             track_usage,
-            &label,
         )
     }
 
@@ -137,11 +129,11 @@ impl PluginRegistry {
         &self,
         plugin_id: &str,
         options: &Value,
-        scope: Option<PluginScope>,
+        scope: PluginScopeMode,
         short_by_fs: Arc<FxHashMap<PathBuf, String>>,
         track_usage: bool,
-        scope_label: &str,
     ) -> Result<InstantiatedPlugin> {
+        let scope_label = scope.label();
         let (canonical_id, (_, factory)) =
             self.entries.get_key_value(plugin_id).ok_or_else(|| {
                 anyhow!(
@@ -149,13 +141,6 @@ impl PluginRegistry {
                     self.registered_ids().join(", ")
                 )
             })?;
-        factory(
-            canonical_id,
-            options,
-            scope,
-            short_by_fs,
-            track_usage,
-            scope_label.to_string(),
-        )
+        factory(canonical_id, options, scope, short_by_fs, track_usage)
     }
 }
