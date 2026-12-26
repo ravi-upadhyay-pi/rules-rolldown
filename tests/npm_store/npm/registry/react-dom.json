@@ -1,0 +1,20 @@
+{
+  "name": "react-dom",
+  "dist-tags": {
+    "latest": "19.1.0"
+  },
+  "versions": {
+    "19.1.0": {
+      "dependencies": {
+        "scheduler": "^0.26.0"
+      },
+      "peerDependencies": {
+        "react": "^19.0.0"
+      },
+      "dist": {
+        "tarball": "react-dom-19.1.0.tgz",
+        "integrity": "sha512-zR7MjzxxGZ1wVYhKzrMNTQD8ubYUPQabfgGVVncS9f2BfaYYBKaRg5KpupSPNWOJptei6TmJ148AL7+xnq5M7A=="
+      }
+    }
+  }
+}

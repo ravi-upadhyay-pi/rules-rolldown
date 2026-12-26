@@ -1,110 +1,155 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
 load(
     "//bazel:defs.bzl",
-    "plugin_config",
+    "npm_lock_test",
+    "plugin",
     "rolldown_bundle",
     "rolldown_cli",
+    "rolldown_dev",
     "rolldown_lib",
     "rolldown_npm_lib",
     "rolldown_test",
 )
 
-package(default_visibility = ["//visibility:public"])
+exports_files(["npm_lock.json"])
 
-exports_files(["BUCK"])
-
-# Synthesize one fast CLI binary per application containing all needed plugins.
-rolldown_cli(
-    name = "app_cli",
-    plugins = [
-        "//crates/plugins/oxc_define_plugin",
-        "//crates/plugins/oxc_banner_plugin",
-        "//crates/plugins/rolldown_plugin_html",
+# The entry library. A bundle has no sources of its own.
+rolldown_lib(
+    name = "main",
+    srcs = ["app/main.tsx"],
+    deps = [
+        ":ui",
+        "@npm//react",
+        "@npm//react-dom",
     ],
 )
 
-# Public npm package consumed as a cached prebundled boundary (no package.json).
-rolldown_npm_lib(
-    name = "react",
-    package = "react",
-    source_file = "npm/react.js",
-    version = "19.0.0",
-)
-
-# prebundle = False: zero bundle actions, transparent raw TypeScript forwarding + OxcDepCheck.
-rolldown_lib(
-    name = "shared",
-    srcs = ["shared/format.ts"],
-    prebundle = False,
-)
-
-# prebundle = True: multi-export cached boundary (`@app/ui` and `@app/ui/badge`).
-# Upstream `deps` stay external and are excluded from prebundle inputs for cache isolation.
-# `ui/internal.ts` stays private behind `exports` and is shared via a split chunk.
+# Compiled and cached on its own; editing `:greeting` or React does not recompile it.
 rolldown_lib(
     name = "ui",
-    cli = ":app_cli",
-    exports = {
-        ".": "ui/button.ts",
-        "./badge": "ui/badge.ts",
-    },
-    module_name = "@app/ui",
-    plugins = [
-        plugin_config(
-            "//crates/plugins/oxc_define_plugin",
-            options = {"mode": "prod"},
-        ),
-    ],
-    prebundle = True,
-    screenshot_tests = ["ui/button.screenshot.test.ts"],
     srcs = [
-        "ui/badge.ts",
-        "ui/button.ts",
-        "ui/internal.ts",
+        "ui/button.css",
+        "ui/button.tsx",
+        "ui/counter.ts",
+        "ui/icon.svg",
+        "ui/translate.ts",
     ],
+    bundle_imports = ["virtual:messages"],
+    cli = ":cli",
+    exports = {".": "ui/button.tsx"},
+    module_name = "@app/ui",
+    plugins = [plugin("messages")],
+    prebundle = True,
+    visibility = ["//tests:__pkg__"],
     deps = [
-        ":react",
-        ":shared",
+        ":greeting",
+        "@npm//react",
     ],
 )
 
-# White-box unit test using `associates` to test private `ui/internal.ts` in happy-dom mode.
-rolldown_test(
-    name = "ui_test",
-    associates = [":ui"],
-    cli = ":app_cli",
-    srcs = ["ui/button.test.ts"],
-    target = ":ui",
+# A checked-out npm repository, used as is.
+rolldown_npm_lib(
+    name = "greeting",
+    srcs = glob(["third_party/greeting/**"]),
+    package_json = "third_party/greeting/package.json",
 )
 
-# Thin entry library (`prebundle = False`) feeding `rolldown_bundle`.
-rolldown_lib(
-    name = "app_entry",
-    srcs = ["app/main.ts"],
-    prebundle = False,
-    deps = [
-        ":react",
-        ":ui",
-    ],
-)
+PLUGINS = [
+    plugin("messages"),
+    plugin(
+        "html",
+        title = "rules-rolldown example",
+    ),
+]
 
-# rolldown_bundle accepts NO `srcs` — only `rolldown_lib` deps + static assets/plugins.
-# Emits `app_rolldown_bundle/` containing runnable `app.mjs` + `index.html`, plus `app_dev`.
 rolldown_bundle(
     name = "app",
-    cli = ":app_cli",
-    entry = "app/main.ts",
-    plugins = [
-        plugin_config(
-            "//crates/plugins/oxc_banner_plugin",
-            options = {"banner": "// Built by rules-rolldown (basic_app)"},
-        ),
-        plugin_config(
-            "//crates/plugins/rolldown_plugin_html",
-            dir_output = True,
-            options = {"title": "rules-rolldown Basic App"},
-        ),
+    cli = ":cli",
+    entry = ":main",
+    minify = True,
+    plugins = PLUGINS,
+    sourcemap = True,
+    target = "es2020",
+    visibility = ["//tests:__pkg__"],
+)
+
+# bazel run //examples/basic_app:dev
+rolldown_dev(
+    name = "dev",
+    cli = ":cli",
+    entry = ":main",
+    plugins = PLUGINS,
+)
+
+# A runner that also contains this app's own plugin.
+rolldown_cli(
+    name = "cli",
+    plugins = [":messages_plugin"],
+)
+
+rust_library(
+    name = "messages_plugin",
+    srcs = ["messages_plugin/lib.rs"],
+    edition = "2024",
+    deps = [
+        "//crates/runner:rules_rolldown",
+        "@crates//:anyhow",
+        "@crates//:serde",
+        "@crates//:serde_json",
     ],
-    port = 4173,
-    tests = ["app/app.test.ts"],
-    deps = [":app_entry"],
+)
+
+[
+    rolldown_test(
+        name = "ui_test" + suffix,
+        srcs = ["ui/button.test.tsx"],
+        associates = [":ui"],
+        cli = ":cli",
+        force_raw = force_raw,
+        plugins = [plugin("messages")],
+        deps = [
+            "@npm//react",
+            "@npm//react-dom",
+        ],
+    )
+    for suffix, force_raw in {
+        "": False,
+        "_raw": True,
+    }.items()
+]
+
+rolldown_test(
+    name = "server_test",
+    srcs = ["app/server.test.tsx"],
+    cli = ":cli",
+    env = "node",
+    mode = "production",
+    plugins = [plugin("messages")],
+    deps = [
+        ":ui",
+        "@npm//react",
+        "@npm//react-dom",
+    ],
+)
+
+# Needs an installed browser: `bazel test //examples/basic_app:browser_test`.
+rolldown_test(
+    name = "browser_test",
+    srcs = ["ui/button.browser.test.tsx"],
+    cli = ":cli",
+    env = "browser",
+    plugins = [plugin("messages")],
+    screenshot = True,
+    tags = ["manual"],
+    deps = [
+        ":ui",
+        "@npm//react",
+        "@npm//react-dom",
+    ],
+)
+
+npm_lock_test(
+    name = "npm_lock_test",
+    generated = "npm_lock.json",
+    lockfile = "pnpm-lock.yaml",
 )

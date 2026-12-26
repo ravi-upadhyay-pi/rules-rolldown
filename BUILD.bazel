@@ -1,9 +1,13 @@
-"""Root Bazel package for rules-rolldown."""
-
 exports_files([
+    "BUCK",
     "LICENSE",
     "README.md",
-    "BUCK",
     "defs.bzl",
-    ".buckconfig",
 ])
+
+# bazel run @rules_rolldown//:npm -- add react --dir npm
+alias(
+    name = "npm",
+    actual = "//crates/npm:rolldown-npm",
+    visibility = ["//visibility:public"],
+)

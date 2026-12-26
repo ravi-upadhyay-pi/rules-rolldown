@@ -1,0 +1,7 @@
+{
+  "name": "happy-dom-setup",
+  "private": true,
+  "dependencies": {
+    "@happy-dom/global-registrator": "^20.0.0"
+  }
+}

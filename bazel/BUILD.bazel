@@ -1,20 +1,22 @@
-"""Bazel rules package for rules-rolldown."""
-
-load("//bazel:plugin.bzl", "prebuilt_rolldown_cli")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 
 package(default_visibility = ["//visibility:public"])
 
-prebuilt_rolldown_cli(
-    name = "default_cli",
-    bin = "//crates/rolldown_runner:rolldown_runner_bin",
+exports_files(glob(["*.bzl"]))
+
+filegroup(
+    name = "sources",
+    srcs = glob(["*.bzl"]),
 )
 
-exports_files([
-    "bundle.bzl",
-    "check.bzl",
-    "defs.bzl",
-    "library.bzl",
-    "plugin.bzl",
-    "providers.bzl",
-    "test.bzl",
-])
+# The runner with stock plugins only, so editing a custom plugin does not rebuild other targets.
+alias(
+    name = "cli",
+    actual = "//crates/cli:rolldown-runner",
+)
+
+# Links every library from sources: `--//bazel:force_raw`.
+bool_flag(
+    name = "force_raw",
+    build_setting_default = False,
+)

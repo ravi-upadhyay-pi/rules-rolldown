@@ -1,0 +1,20 @@
+{
+  "name": "ms",
+  "dist-tags": {
+    "latest": "3.0.0"
+  },
+  "versions": {
+    "2.1.3": {
+      "dist": {
+        "tarball": "ms-2.1.3.tgz",
+        "integrity": "sha512-YBXer8cN8mEooinbPct5WEMzhykkYb1QtNAip5A1GAreDxcMdViqKuXBAc0eIPMuB+HvgxycJN7OxNf6omTLfQ=="
+      }
+    },
+    "3.0.0": {
+      "dist": {
+        "tarball": "ms-3.0.0.tgz",
+        "integrity": "sha512-a/DXg1SkdYVMs2cfec/iOLBzAW5GFaL4Y0IuCxIlm8wP7U7JdeSCrfqh84/ylviPAu2S0tY7e33lDrAY9tXJdA=="
+      }
+    }
+  }
+}

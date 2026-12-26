@@ -1,10 +1,10 @@
-"""Pure-Starlark core shared by Bazel and Buck2."""
+filegroup(
+    name = "sources",
+    srcs = glob(["*.bzl"]),
+    visibility = ["//tests:__pkg__"],
+)
 
-exports_files([
-    "BUCK",
-    "exports.bzl",
-    "graph.bzl",
-    "manifest.bzl",
-    "test_policy.bzl",
-    "validation.bzl",
-])
+exports_files(
+    glob(["*.bzl"]),
+    visibility = ["//visibility:public"],
+)
