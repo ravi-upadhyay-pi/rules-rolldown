@@ -1,7 +1,0 @@
-genrule(
-    name = "rolldown_runner_bin",
-    srcs = glob(["src/**/*.rs"]) + ["Cargo.toml"],
-    out = "rolldown-runner",
-    cmd = "cargo build --manifest-path crates/Cargo.toml --bin rolldown-runner && cp crates/target/debug/rolldown-runner $OUT",
-    visibility = ["PUBLIC"],
-)

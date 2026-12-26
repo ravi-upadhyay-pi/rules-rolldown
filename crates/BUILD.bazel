@@ -1,6 +1,1 @@
-"""Root Cargo workspace exports for Bazel crate_universe."""
-
-exports_files([
-    "Cargo.toml",
-    "Cargo.lock",
-])
+exports_files(["Cargo.toml", "Cargo.lock"])

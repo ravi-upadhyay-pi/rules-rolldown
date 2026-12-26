@@ -1,0 +1,9 @@
+[package]
+name = "banner_plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rules_rolldown.workspace = true
+serde.workspace = true

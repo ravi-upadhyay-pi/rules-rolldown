@@ -1,0 +1,10 @@
+load("//buck2:cli.bzl", "sources")
+
+sources(
+    name = "sources",
+    srcs = glob(
+        ["**/*.rs", "**/Cargo.toml", "Cargo.lock"],
+        exclude = ["**/tests/**", "target/**"],
+    ),
+    visibility = ["PUBLIC"],
+)

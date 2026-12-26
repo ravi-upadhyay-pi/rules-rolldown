@@ -1,7 +1,0 @@
-genrule(
-    name = "oxc_depcheck_bin",
-    srcs = glob(["src/**/*.rs"]) + ["Cargo.toml"],
-    out = "oxc-depcheck",
-    cmd = "cargo build --manifest-path crates/Cargo.toml --bin oxc-depcheck && cp crates/target/debug/oxc-depcheck $OUT",
-    visibility = ["PUBLIC"],
-)
