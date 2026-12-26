@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 use crate::ResolveError;
 
 /// Parsed module specifier split into its path portion and optional `?query` / `#fragment`.

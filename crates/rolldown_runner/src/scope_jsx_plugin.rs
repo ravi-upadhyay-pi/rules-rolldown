@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Per-scope inline JSX pragma injection plugin (`ScopeJsxPlugin`).
 
 use crate::scoped_plugin::lookup_by_short_path;

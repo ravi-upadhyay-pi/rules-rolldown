@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Pure-Starlark transitive graph merging, scope serialization, and ownership validation."""
 
 def dedupe_preserve_order(items):

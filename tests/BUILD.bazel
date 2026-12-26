@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Automated Bazel verification suite for rules-rolldown."""
 
 load("//tests:py_test_rule.bzl", "py_unit_test")

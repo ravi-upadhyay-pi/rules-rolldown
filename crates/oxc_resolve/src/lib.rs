@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Build-system-agnostic TypeScript/JS/CSS module resolver for Bazel and Buck2 workspaces.
 //!
 //! Used by `oxc_depcheck` and `WorkspacePlugin` to share exact resolution rules for relative

@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Test runner enforcing the `happy-dom` default and browser-only-for-screenshots policy,
 //! bundling test modules with real Rolldown (supporting white-box `associates`).
 

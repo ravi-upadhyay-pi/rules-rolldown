@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Bazel `rolldown_manifest`, `rolldown_bundle` (no `srcs`), and `rolldown_dev` rules."""
 
 load("//bazel:library.bzl", "collect_graph")

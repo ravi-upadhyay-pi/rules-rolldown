@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Core Bazel providers and label helpers for rules-rolldown."""
 
 def format_label(label):

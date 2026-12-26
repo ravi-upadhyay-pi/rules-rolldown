@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Verifies Buck2 Starlark syntax, load-graph integrity, and mock-ctx rule parity with `//starlark`."""
 
 from __future__ import annotations

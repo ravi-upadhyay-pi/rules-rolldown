@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Generic Bazel/Buck2 workspace resolver plugin for Rolldown (`WorkspacePlugin`).
 //!
 //! Resolves relative, workspace-rooted (`<workspace_name>/...`), `PackageExports` (`module_name`

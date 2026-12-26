@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Unified real-Rolldown CLI runner for `rules-rolldown`.
 //!
 //! Provides `bundle` (library prebundling and application bundling), `dev` (raw-source dev server),

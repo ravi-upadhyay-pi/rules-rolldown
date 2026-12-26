@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Bazel `rolldown_plugin` (`oxc_plugin`), `plugin_config`, and composable `rolldown_cli` rules."""
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")

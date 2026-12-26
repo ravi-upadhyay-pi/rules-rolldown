@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Buck2 `rolldown_test` rule enforcing `happy-dom` default and browser-only-for-screenshots."""
 
 load("//buck2:plugin.bzl", "DEFAULT_CLI_LABEL")

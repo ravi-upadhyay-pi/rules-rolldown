@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Verifies `starlark/*.bzl` purity and syntax across Bazel and Buck2 adapters."""
 
 from __future__ import annotations

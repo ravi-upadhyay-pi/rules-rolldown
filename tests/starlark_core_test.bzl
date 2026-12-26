@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Unit tests for the build-system-agnostic pure-Starlark core (`//starlark`)."""
 
 load(

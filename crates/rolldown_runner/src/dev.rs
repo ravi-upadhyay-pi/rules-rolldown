@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Raw-source Rolldown dev server consuming raw sources for both `prebundle = True` and
 //! `prebundle = False` libraries with `--once` smoke mode and live HTTP serving.
 

@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Real Rolldown + Oxc `transform` plugin performing AST-accurate scoped constant replacement.
 //!
 //! Uses `oxc_parser` and `oxc_ast_visit` so only true `IdentifierReference` expressions are

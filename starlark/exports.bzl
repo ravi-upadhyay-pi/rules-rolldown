@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Pure-Starlark exports, path normalization, and file classification helpers."""
 
 CODE_EXTENSIONS = ("ts", "tsx", "js", "jsx", "mts", "mjs", "cjs", "json")
