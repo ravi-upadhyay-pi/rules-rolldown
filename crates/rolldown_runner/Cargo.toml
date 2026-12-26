@@ -1,0 +1,11 @@
+[package]
+name = "rolldown_runner"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rolldown_plugin = { path = "../rolldown_plugin" }
+
+[dev-dependencies]
+oxc_banner_plugin = { path = "../plugins/oxc_banner_plugin" }
+oxc_define_plugin = { path = "../plugins/oxc_define_plugin" }

@@ -1,0 +1,9 @@
+load("//:defs.bzl", "oxc_plugin")
+
+oxc_plugin(
+    name = "oxc_define_plugin",
+    crate_name = "oxc_define_plugin",
+    plugin_struct = "OxcDefinePlugin",
+    entry = "src/lib.rs",
+    visibility = ["PUBLIC"],
+)

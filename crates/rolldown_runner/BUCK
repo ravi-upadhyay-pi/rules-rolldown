@@ -1,0 +1,16 @@
+load("//rolldown:rules.bzl", "rolldown_runner_bin_rule", "rolldown_runner_rlib_rule")
+
+rolldown_runner_rlib_rule(
+    name = "rolldown_runner_rlib",
+    src = "src/lib.rs",
+    plugin_rlib = "//crates/rolldown_plugin:rolldown_plugin_rlib",
+    visibility = ["PUBLIC"],
+)
+
+rolldown_runner_bin_rule(
+    name = "rolldown_runner_bin",
+    src = "src/main.rs",
+    plugin_rlib = "//crates/rolldown_plugin:rolldown_plugin_rlib",
+    runner_rlib = ":rolldown_runner_rlib",
+    visibility = ["PUBLIC"],
+)

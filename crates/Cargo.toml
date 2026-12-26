@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = [
+    "rolldown_plugin",
+    "rolldown_runner",
+    "plugins/oxc_banner_plugin",
+    "plugins/oxc_define_plugin",
+]

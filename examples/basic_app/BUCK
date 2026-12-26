@@ -1,0 +1,64 @@
+load("//:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_npm_lib")
+
+# Public npm package consumed as a prebundled .mjs boundary (no package.json).
+# Offline source_file override keeps this example hermetic without network.
+rolldown_npm_lib(
+    name = "react",
+    package = "react",
+    version = "19.0.0",
+    source_file = "npm/react.js",
+)
+
+# prebundle = False: raw shared files forwarded transparently with zero action overhead.
+rolldown_lib(
+    name = "shared",
+    srcs = ["shared/format.js"],
+    prebundle = False,
+)
+
+# prebundle = True: produces a cached ui.mjs artifact.
+# React stays external (not bundled into ui.mjs).
+# Synthesizes oxc_define_plugin + oxc_banner_plugin into one CLI binary.
+rolldown_lib(
+    name = "ui",
+    package_name = "@app/ui",
+    srcs = ["ui/button.js"],
+    deps = [
+        ":react",
+        ":shared",
+    ],
+    plugins = [
+        "//crates/plugins/oxc_define_plugin:oxc_define_plugin",
+        "//crates/plugins/oxc_banner_plugin:oxc_banner_plugin",
+    ],
+    prebundle = True,
+    tests = ["ui/button.test.js"],
+    screenshot_tests = ["ui/button.screenshot.test.js"],
+)
+
+# Thin entry lib (prebundle = False) feeding into rolldown_bundle.
+rolldown_lib(
+    name = "app_entry",
+    srcs = ["app/main.js"],
+    deps = [
+        ":react",
+        ":ui",
+    ],
+    prebundle = False,
+)
+
+# rolldown_bundle accepts NO srcs — only rolldown_lib deps.
+# Automatically generates: app_test, app_test_watch, app_dev, app_dev_watch.
+rolldown_bundle(
+    name = "app",
+    entry = "app/main.js",
+    deps = [":app_entry"],
+    plugins = [
+        "//crates/plugins/oxc_define_plugin:oxc_define_plugin",
+        "//crates/plugins/oxc_banner_plugin:oxc_banner_plugin",
+    ],
+    mode = "prod",
+    minify = False,
+    tests = ["app/app.test.js"],
+    port = 4173,
+)

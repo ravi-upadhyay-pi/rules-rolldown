@@ -1,0 +1,7 @@
+load("//rolldown:rules.bzl", "rolldown_plugin_rlib_rule")
+
+rolldown_plugin_rlib_rule(
+    name = "rolldown_plugin_rlib",
+    src = "src/lib.rs",
+    visibility = ["PUBLIC"],
+)
