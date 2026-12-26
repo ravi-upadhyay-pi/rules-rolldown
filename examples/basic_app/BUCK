@@ -1,64 +1,106 @@
-load("//:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_npm_lib")
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
 
-# Public npm package consumed as a prebundled .mjs boundary (no package.json).
-# Offline source_file override keeps this example hermetic without network.
+load(
+    "//:defs.bzl",
+    "plugin_config",
+    "rolldown_bundle",
+    "rolldown_cli",
+    "rolldown_lib",
+    "rolldown_npm_lib",
+    "rolldown_test",
+)
+
+# Compose one reusable CLI binary containing all custom Rust plugins.
+rolldown_cli(
+    name = "app_cli",
+    plugins = [
+        "//crates/plugins/oxc_define_plugin:oxc_define_plugin",
+        "//crates/plugins/oxc_banner_plugin:oxc_banner_plugin",
+        "//crates/plugins/rolldown_plugin_html:rolldown_plugin_html",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# Public npm package consumed as a prebundled boundary (no package.json).
 rolldown_npm_lib(
     name = "react",
     package = "react",
-    version = "19.0.0",
     source_file = "npm/react.js",
+    version = "19.0.0",
 )
 
-# prebundle = False: raw shared files forwarded transparently with zero action overhead.
+# prebundle = False: raw shared TypeScript forwarded transparently with zero bundle actions.
 rolldown_lib(
     name = "shared",
-    srcs = ["shared/format.js"],
     prebundle = False,
+    srcs = ["shared/format.ts"],
 )
 
-# prebundle = True: produces a cached ui.mjs artifact.
-# React stays external (not bundled into ui.mjs).
-# Synthesizes oxc_define_plugin + oxc_banner_plugin into one CLI binary.
+# prebundle = True: multi-export cached boundary (`@app/ui` and `@app/ui/badge`).
 rolldown_lib(
     name = "ui",
-    package_name = "@app/ui",
-    srcs = ["ui/button.js"],
+    cli = ":app_cli",
     deps = [
         ":react",
         ":shared",
     ],
+    exports = {
+        ".": "ui/button.ts",
+        "./badge": "ui/badge.ts",
+    },
+    module_name = "@app/ui",
     plugins = [
-        "//crates/plugins/oxc_define_plugin:oxc_define_plugin",
-        "//crates/plugins/oxc_banner_plugin:oxc_banner_plugin",
+        plugin_config(
+            "//crates/plugins/oxc_define_plugin:oxc_define_plugin",
+            options = {"mode": "prod"},
+        ),
     ],
     prebundle = True,
-    tests = ["ui/button.test.js"],
-    screenshot_tests = ["ui/button.screenshot.test.js"],
+    screenshot_tests = ["ui/button.screenshot.test.ts"],
+    srcs = [
+        "ui/badge.ts",
+        "ui/button.ts",
+        "ui/internal.ts",
+    ],
+)
+
+rolldown_test(
+    name = "ui_test",
+    associates = [":ui"],
+    cli = ":app_cli",
+    srcs = ["ui/button.test.ts"],
+    target = ":ui",
 )
 
 # Thin entry lib (prebundle = False) feeding into rolldown_bundle.
 rolldown_lib(
     name = "app_entry",
-    srcs = ["app/main.js"],
     deps = [
         ":react",
         ":ui",
     ],
     prebundle = False,
+    srcs = ["app/main.ts"],
 )
 
-# rolldown_bundle accepts NO srcs — only rolldown_lib deps.
-# Automatically generates: app_test, app_test_watch, app_dev, app_dev_watch.
+# rolldown_bundle accepts NO `srcs` — only `rolldown_lib` deps.
 rolldown_bundle(
     name = "app",
-    entry = "app/main.js",
+    cli = ":app_cli",
     deps = [":app_entry"],
+    entry = "app/main.ts",
     plugins = [
-        "//crates/plugins/oxc_define_plugin:oxc_define_plugin",
-        "//crates/plugins/oxc_banner_plugin:oxc_banner_plugin",
+        plugin_config(
+            "//crates/plugins/oxc_banner_plugin:oxc_banner_plugin",
+            options = {"banner": "// Built by rules-rolldown (basic_app)"},
+        ),
+        plugin_config(
+            "//crates/plugins/rolldown_plugin_html:rolldown_plugin_html",
+            dir_output = True,
+            options = {"title": "rules-rolldown Basic App"},
+        ),
     ],
-    mode = "prod",
-    minify = False,
-    tests = ["app/app.test.js"],
     port = 4173,
+    tests = ["app/app.test.ts"],
 )
