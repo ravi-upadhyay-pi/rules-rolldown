@@ -1,0 +1,14 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Exports Buck2 adapter files for Bazel parity and purity tests."""
+
+exports_files([
+    "BUCK",
+    "bundle.bzl",
+    "defs.bzl",
+    "library.bzl",
+    "plugin.bzl",
+    "providers.bzl",
+    "test.bzl",
+])

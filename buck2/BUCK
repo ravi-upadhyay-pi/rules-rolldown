@@ -1,0 +1,15 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+load("//buck2:plugin.bzl", "prebuilt_rolldown_cli")
+
+prebuilt_rolldown_cli(
+    name = "default_cli",
+    bin = "//crates/rolldown_runner:rolldown_runner_bin",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "defs.bzl",
+    visibility = ["PUBLIC"],
+)

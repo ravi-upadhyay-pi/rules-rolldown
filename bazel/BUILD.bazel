@@ -1,0 +1,23 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Bazel rules package for rules-rolldown."""
+
+load("//bazel:plugin.bzl", "prebuilt_rolldown_cli")
+
+package(default_visibility = ["//visibility:public"])
+
+prebuilt_rolldown_cli(
+    name = "default_cli",
+    bin = "//crates/rolldown_runner:rolldown_runner_bin",
+)
+
+exports_files([
+    "bundle.bzl",
+    "check.bzl",
+    "defs.bzl",
+    "library.bzl",
+    "plugin.bzl",
+    "providers.bzl",
+    "test.bzl",
+])
