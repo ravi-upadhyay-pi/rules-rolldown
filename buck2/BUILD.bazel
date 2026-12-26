@@ -1,11 +1,6 @@
-"""Exports Buck2 adapter files for Bazel parity and purity tests."""
-
-exports_files([
-    "BUCK",
-    "bundle.bzl",
-    "defs.bzl",
-    "library.bzl",
-    "plugin.bzl",
-    "providers.bzl",
-    "test.bzl",
-])
+# Lets Bazel tests compare the two adapters.
+filegroup(
+    name = "sources",
+    srcs = glob(["*.bzl"]),
+    visibility = ["//tests:__pkg__"],
+)

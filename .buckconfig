@@ -1,2 +1,9 @@
-[repositories]
+[cells]
 root = .
+
+# The name that generated files use for these rules.
+[cell_aliases]
+rules_rolldown = root
+
+[project]
+ignore = bazel-bin, bazel-out, bazel-rules-rolldown, bazel-testlogs, crates/target
