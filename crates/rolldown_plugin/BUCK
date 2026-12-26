@@ -1,7 +1,7 @@
-load("//rolldown:rules.bzl", "rolldown_plugin_rlib_rule")
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
 
-rolldown_plugin_rlib_rule(
-    name = "rolldown_plugin_rlib",
-    src = "src/lib.rs",
+export_file(
+    name = "Cargo.toml",
     visibility = ["PUBLIC"],
 )

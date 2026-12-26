@@ -1,7 +1,17 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
 [package]
 name = "oxc_define_plugin"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
-rolldown_plugin = { path = "../../rolldown_plugin" }
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+rules_rolldown_plugin = { path = "../../rolldown_plugin" }
+serde.workspace = true
