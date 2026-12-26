@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Real Rolldown HTML emitter plugin (`dir_output = True`).
 //!
 //! Scans emitted entry chunks and stylesheets in `generate_bundle` and emits an HTML document

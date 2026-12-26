@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Buck2 `rolldown_plugin` (`oxc_plugin`), `plugin_config`, and `rolldown_cli` rules."""
 
 load("//buck2:providers.bzl", "RolldownCliInfo", "RolldownPluginInfo")

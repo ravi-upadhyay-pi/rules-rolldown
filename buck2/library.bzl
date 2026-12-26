@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Sealed Buck2 `rolldown_lib` and `rolldown_npm_lib` rules backed by `//starlark`."""
 
 load(

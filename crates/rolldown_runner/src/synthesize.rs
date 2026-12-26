@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Synthesizes a single `main.rs` registering all `rolldown_plugin`/`oxc_plugin` types into one
 //! `rolldown_cli` binary with zero per-plugin IPC overhead.
 

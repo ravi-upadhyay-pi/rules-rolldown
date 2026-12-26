@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Real Rolldown bundling engine supporting multi-entry/multi-chunk library prebundling
 //! (`--build-mode lib`) and single-file or directory application bundling (`--build-mode bundle`).
 

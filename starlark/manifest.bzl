@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Pure-Starlark manifest, CLI argument, and Rust registry source builders."""
 
 def build_depcheck_manifest(

@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Per-scope and bundle-level compile-time `define` isolation via `oxc_transformer_plugins`.
 
 use crate::scoped_plugin::{id_in_short_path_set, lookup_by_short_path};

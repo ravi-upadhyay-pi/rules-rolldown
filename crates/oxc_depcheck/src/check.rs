@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 use crate::css_extract::extract_css_refs;
 use crate::js_extract::{extract_js_ts, has_jsx_extension, source_type_for_path};
 use crate::manifest::{DepCheckManifest, DirectDepSpec};

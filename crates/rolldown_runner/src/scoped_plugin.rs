@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 use anyhow::{bail, Result};
 use arcstr::ArcStr;
 use rolldown_common::{

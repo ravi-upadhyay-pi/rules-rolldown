@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Zero-dependency Bazel rule for running Python unittest suites with data/runfiles."""
 
 def _py_unittest_impl(ctx):

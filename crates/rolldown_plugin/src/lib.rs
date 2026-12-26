@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Public plugin SDK bridging `rules-rolldown` plugin crates directly to real
 //! `rolldown_plugin::Plugin` (`Arc<dyn Pluginable>`) with typed JSON options,
 //! deterministic plugin specs, and registry registration helpers.

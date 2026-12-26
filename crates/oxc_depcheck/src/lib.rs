@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Metadata-only dependency, `exports` boundary, platform, and JSX checker (`OxcDepCheck`)
 //! powered by real `oxc_parser`.
 

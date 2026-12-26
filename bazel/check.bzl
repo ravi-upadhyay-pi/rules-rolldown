@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Metadata-only `OxcDepCheck` `_validation` action and strict-dep helpers for Bazel."""
 
 load("//bazel:providers.bzl", "RolldownPluginInfo", "RolldownSourceInfo", "format_label")

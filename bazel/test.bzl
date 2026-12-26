@@ -1,6 +1,3 @@
-# Copyright 2026 Google LLC.
-# SPDX-License-Identifier: Apache-2.0
-
 """Bazel `rolldown_test` rule enforcing browser-only-for-screenshots and white-box `associates`."""
 
 load("//bazel:plugin.bzl", "DEFAULT_CLI_LABEL")

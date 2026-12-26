@@ -1,6 +1,3 @@
-// Copyright 2026 Google LLC.
-// SPDX-License-Identifier: Apache-2.0
-
 use crate::scope_jsx_plugin::ScopeJsxConfig;
 pub use crate::workspace_plugin::{
     DirectPrebundledDep, FileEntry, FileOrigin, ScopedWorkspaceSpec, WorkspacePluginConfig,
