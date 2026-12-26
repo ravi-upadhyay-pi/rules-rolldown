@@ -1,66 +1,228 @@
 # rules-rolldown
 
-Dual **Bazel (Bzlmod)** and **Buck2** build rules for TypeScript and JavaScript applications, powered directly by **Rolldown** and **Oxc** — with zero `package.json` or `node_modules` sprawl.
+Bazel and Buck2 rules that bundle TypeScript, JavaScript, CSS, and npm packages with
+[Rolldown](https://rolldown.rs) and [Oxc](https://oxc.rs). There is no `node_modules` directory, and
+nothing in the build runs Node.
 
-## Internal Rules & Guarantees
+```starlark
+load("@rules_rolldown//bazel:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_test")
 
-### Library vs. Bundle Isolation
+rolldown_lib(
+    name = "ui",
+    srcs = ["button.tsx", "button.css"],
+    module_name = "@app/ui",
+    exports = {".": "button.tsx"},
+    prebundle = True,
+    deps = ["//npm/react"],
+)
 
-- **Library plugins stay inside their library.** Plugins on `rolldown_lib(plugins = [...])` are allowlist-scoped to only that library's own `srcs` and `assets`. They never leak to dependents or dependencies, and they always run before bundle plugins.
-- **Bundle plugins never touch library code.** Plugins on `rolldown_bundle(plugins = [...])` operate on bundle-level outputs (`render_chunk`, `generate_bundle`, banners/footers), virtual modules, and bundle-owned `assets`. They never run `load`, `transform`, or `transform_ast` on files owned by any `rolldown_lib` (neither `prebundle = False` raw sources nor `prebundle = True` `.mjs` chunks).
-- **Per-library `tsconfig` and `define` never get overridden.** Per-library `tsconfig` (JSX) and `define` apply strictly to that library's own `srcs`. Bundle `define` applies only to keys not already defined by a library, and never rewrites `prebundle = True` libraries — in both prod and dev builds.
-- **Fail-fast unused plugins.** Any user-declared plugin that matches zero files or outputs fails the build instead of silently doing nothing.
+rolldown_lib(
+    name = "main",
+    srcs = ["main.tsx"],
+    deps = [":ui", "//npm/react", "//npm/react-dom"],
+)
 
-### `prebundle = False` vs. `prebundle = True`
+rolldown_bundle(name = "app", entry = ":main", minify = True)
 
-- **`prebundle = False` (default):** Emits zero `.mjs` files and runs zero bundle actions — only metadata-only `OxcDepCheck`. Raw TypeScript/JavaScript sources forward directly to the final bundle.
-- **`prebundle = True`:** Compiles a cached `<name>_prebundle/` directory (`<stem>.mjs` entries plus shared `chunk-*.mjs` splits) with all `deps` externalized and excluded from action inputs, so upstream edits never invalidate its cache. Its prod plugins run once during prebundling and never re-run at bundle time.
+rolldown_test(
+    name = "ui_test",
+    srcs = ["button.test.tsx"],
+    associates = [":ui"],
+    deps = ["//npm/react", "//npm/react-dom"],
+)
+```
 
-### Boundaries & Dependency Checking
+[`examples/basic_app`](examples/basic_app) is a complete application, with both a `BUILD.bazel` and a
+`BUCK` file.
 
-- **Explicit `exports` + `module_name`:** Libraries declare explicit public entrypoints (`module_name = "@app/ui"`, `exports = {".": "ui/button.ts", "./badge": "ui/badge.ts"}`) with no `*` wildcards. Unexported files remain private and cannot be imported by other targets.
-- **Metadata-only `OxcDepCheck`:** Parses each library's own sources with Oxc (without reading upstream file contents) to enforce strict direct dependencies, catch unused dependencies (with `keep_deps` as an explicit escape hatch), validate `exports`, check JSX/CSS imports, and block `node:*` built-ins on `platform = "browser"` targets.
+## The main guarantee
 
-### Bundles, CLI Synthesis, Dev Mode & Tests
+**`prebundle` and `rolldown_dev` change how fast a build is, never what the program does.**
 
-- **No `srcs` on bundles:** `rolldown_bundle` rejects `srcs`; it only accepts `rolldown_lib` targets in `dep`/`deps`/`entries` plus static `assets`/`data`.
-- **Single-binary plugin CLI:** `rolldown_cli(name, plugins = [...])` links all Rust plugins once into one native binary with zero IPC overhead. Targets without custom plugins automatically reuse the default prebuilt CLI.
-- **Raw-source dev mode:** `rolldown_dev` reads raw sources for **all** libraries — including `prebundle = True` — for fast live rebuilds with full prod/dev parity.
-- **Strict test environments:** `rolldown_test` defaults to `happy-dom`; `env = "browser"` is strictly gated on `screenshot = True`. White-box unit tests declare `associates = [...]` to access raw sources with relaxed `exports`.
+Each library is compiled one module at a time: `a.ts` becomes `a.mjs`, with its imports left exactly
+as written. `prebundle = True` runs that step as a separate cached action. Otherwise the same code
+runs in memory during the link. Rolldown therefore sees the same modules either way, and:
 
-## Repository Layout
+- State in a shared library exists once, even when several prebundled libraries use it.
+- Side effects and stylesheets keep their import order, and `"use client"` stays in its module.
+- Editing a dependency does not recompile the libraries that use it, because compiling a library
+  reads only that library's files.
+- White-box tests work with both kinds of library, since private modules are not merged away.
 
-| Directory | Purpose |
+To check a program yourself, link it from sources with `--//bazel:force_raw` (written
+`--@rules_rolldown//bazel:force_raw` from another repository), `-c rolldown.force_raw=true` in Buck2,
+or `force_raw = True` on one target.
+
+## Rules
+
+| Rule | Purpose |
 |---|---|
-| `starlark/` | Pure-Starlark core shared by Bazel and Buck2 (zero build-system globals): validation, `exports` lowering, graph ownership, manifest/CLI builders, and test policy. |
-| `bazel/` | Thin Bazel (Bzlmod) adapter exposing `rolldown_cli`, `rolldown_plugin`, `rolldown_lib`, `rolldown_npm_lib`, `rolldown_bundle`, `rolldown_dev`, and `rolldown_test`. |
-| `buck2/` | Thin Buck2 adapter wrapping the same `starlark/` core (re-exported at root `//:defs.bzl`). |
-| `crates/` | Rust workspace built on `rolldown` and `oxc`: `oxc_resolve`, `oxc_depcheck`, `rolldown_plugin` SDK, `rolldown_runner` CLI, and built-in plugins (`oxc_banner_plugin`, `oxc_define_plugin`, `rolldown_plugin_html`). |
-| `examples/basic_app/` | End-to-end TypeScript example with both `BUILD.bazel` and `BUCK`. |
-| `tests/` | Starlark unit/purity tests, Buck2 parity tests, `oxc-depcheck` tests, and Bazel bundle E2E tests. |
+| `rolldown_lib` | Files that belong together: code, stylesheets, and assets. |
+| `rolldown_bundle` | Links libraries into the directory `<name>.dist`. It has no sources of its own. |
+| `rolldown_dev` | Serves a bundle from sources and reloads the page after edits. |
+| `rolldown_test` | Runs `*.test.*` files. A test fails by throwing. |
+| `rolldown_npm_lib` | One npm package. |
+| `rolldown_cli` | A runner that includes your own Rust plugins. |
 
-## Quick Start
+### Libraries
 
-### Rust Workspace (Cargo)
+Every build checks each library's imports. An import must come from `srcs` or `deps`, a dependency
+must be used (or listed in `keep_deps`), and code for browsers may not import Node modules. The
+check reads only the library's own files.
+
+Without `exports`, dependents may import any file by relative path. With `exports`, only the listed
+files are public. `module_name` gives the library an import name, such as `@app/ui/badge`.
+
+### Platform and mode
+
+The bundle decides `platform` (`browser` or `node`), `mode` (`production` or `development`),
+`target`, and constants in `define`. Mode sets `process.env.NODE_ENV` and the matching package
+condition everywhere. A library works on both platforms unless it sets `platforms`, so one library
+can serve a server-rendered bundle and a browser bundle. A `define` on a library wins over the
+bundle's.
+
+### Tests
+
+| `env` | Runs in | Use it for |
+|---|---|---|
+| `happy-dom` (default) | Node with a simulated DOM | Components and most logic |
+| `node` | Node | Server code |
+| `browser` | A real headless browser | Layout, focus, canvas, `ResizeObserver` |
+
+`screenshot = True` also saves a PNG to the test's outputs; it does not compare images. Browser tests
+use `$ROLLDOWN_BROWSER` or `google-chrome`. Limit their cost with ordinary tags and timeouts.
+
+A test may import private files of libraries in `associates`. Each library is linked in exactly one
+form, so the test and the code under test always share state.
+
+### Plugins
+
+Plugins are Rust crates with a `register` function. A
+[complete example](examples/basic_app/messages_plugin/lib.rs) is about a hundred lines.
+
+- A **library plugin** (`rolldown_lib(plugins = [...])`) can provide, load, and transform modules, but
+  only sees files that its library owns. The build fails if its patterns match none of them.
+- A **bundle plugin** (`rolldown_bundle(plugins = [...])`) can add virtual modules and shape output
+  files. It never loads or transforms library code. A library lists the virtual modules it expects
+  in `bundle_imports`; no other library import reaches a bundle plugin.
+- For tools that need the whole program, such as utility CSS or translations, the library side
+  **collects** data from each module and the bundle side with the same name receives all of it.
+
+Two plugins are built in: `plugin("banner", text = "…")` and `plugin("html", title = "…")`. Add
+others with `rolldown_cli(plugins = [...])` and pass the result as `cli`. Targets without plugins keep
+using the stock runner, so editing a plugin does not rebuild them.
+
+## npm packages
+
+Packages follow their own `package.json`: conditional `exports`, wildcard subpaths, `#imports`,
+`browser`, `module`, `main`, and `sideEffects`, for both ESM and CommonJS. A package can only import
+its own dependencies, so two versions of a package can coexist. If a bundle loads two copies of a
+peer dependency such as `react`, the build fails and names both.
+
+### A store of packages
+
+`rolldown-npm` keeps packages as build targets, with no `package.json` and no JavaScript checked in.
+
+```sh
+bazel run @rules_rolldown//:npm -- add react react-dom @scope/name@^1.2 --dir npm
+```
+
+```text
+npm/tarballs.json                  versions, URLs, and hashes
+npm/react/BUILD.bazel              //npm/react, the default version
+npm/react/19.1.0/BUILD.bazel       //npm/react/19.1.0
+npm/scopes/scope/name/BUILD.bazel  //npm/scopes/scope/name, for @scope/name
+```
+
+Dependencies are added too, reusing versions that are already present, but only packages you name are
+visible outside the store. Let Bazel download the tarballs in `MODULE.bazel`:
+
+```starlark
+npm = use_extension("@rules_rolldown//bazel:extensions.bzl", "npm")
+npm.from_tarballs(file = "//npm:tarballs.json")
+use_repo(npm, "npm_tarballs")
+```
+
+Each tarball is its own repository, so a build downloads only the packages it uses. The store can
+live in a repository of its own and be used as `@my_packages//npm/react`.
+
+### Existing npm repositories
+
+If you already have a `pnpm-lock.yaml` (version 9) or `package-lock.json` (version 2 or 3), either
+copy its packages into a store:
+
+```sh
+bazel run @rules_rolldown//:npm -- sync --lockfile pnpm-lock.yaml --dir npm
+```
+
+or keep the lockfile as the source of truth and skip the store:
+
+```sh
+bazel run @rules_rolldown//:npm -- lock pnpm-lock.yaml --out npm_lock.json
+```
+
+```starlark
+npm.from_lockfile(lock = "//:npm_lock.json")
+use_repo(npm, "npm")  # @npm//react, @npm//@scope/name
+```
+
+`npm_lock_test` fails when `npm_lock.json` is out of date. In Buck2, load the file and call
+`npm_packages(lock)`.
+
+To use a checked-out repository directly, point at its `package.json`:
+
+```starlark
+rolldown_npm_lib(
+    name = "greeting",
+    package_json = "third_party/greeting/package.json",
+    srcs = glob(["third_party/greeting/**"]),
+    deps = ["//npm/react"],
+)
+```
+
+TypeScript sources work too. If `package.json` points at a `dist/` that is not checked in, name the
+source instead: `exports = {".": "src/index.ts"}`.
+
+To migrate a repository step by step:
+
+1. Import its lockfile with `sync` or `lock`.
+2. Declare the whole project as one `rolldown_npm_lib`, or one `rolldown_lib`, and bundle it.
+3. Split out `rolldown_lib` targets where separate caching or ownership helps.
+4. Delete `package.json` and the lockfile once the store is the only source of versions.
+
+## Limits
+
+- Types are removed, not checked.
+- Assets are imported (`import logo from "./logo.svg"`). `new URL("./logo.svg", import.meta.url)` is
+  left as written, so its file is not copied.
+- With several entries or dynamic imports, shared chunks can run earlier than in the source order. Set
+  `strict_execution_order = True` on the bundle to prevent that, at the cost of larger output.
+- Each entry gets one stylesheet, which includes the CSS of code it loads on demand.
+- `rolldown_dev` reloads the page; it does not replace modules in place.
+- Web workers need a bundle of their own.
+- Packages with native binaries are skipped when optional. Install scripts never run.
+
+## Setup
+
+**Bazel** 9 with Bzlmod: add `bazel_dep(name = "rules_rolldown", version = "0.3.0")`.
+
+**Buck2:** add this repository as a cell named `rules_rolldown` and load `@rules_rolldown//:defs.bzl`.
+Building the runner needs `cargo` on the `PATH`, and tests need Node; set `[rolldown] node = /path` in
+`.buckconfig` if it is elsewhere.
+
+## Development
+
+| Directory | Contents |
+|---|---|
+| `starlark/` | Logic shared by both build systems, using no build-system functions |
+| `bazel/`, `buck2/` | Rules for each build system |
+| `crates/runner/` | Compiling, checking, linking, serving, and testing |
+| `crates/npm/` | The `rolldown-npm` tool |
+| `crates/plugins/` | Built-in plugins |
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml
 cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
-cargo fmt --manifest-path crates/Cargo.toml --all --check
-```
-
-### Bazel (Bzlmod)
-
-```sh
 bazel test //...
-bazel build //examples/basic_app:app
-bazel run //examples/basic_app:app_dev -- --once
-```
-
-### Buck2
-
-```sh
 buck2 build //examples/basic_app:app
-buck2 test //examples/basic_app/...
-buck2 run //examples/basic_app:app_dev
 ```
