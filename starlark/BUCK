@@ -1,0 +1,27 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+export_file(
+    name = "exports.bzl",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "graph.bzl",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "manifest.bzl",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "test_policy.bzl",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "validation.bzl",
+    visibility = ["PUBLIC"],
+)

@@ -1,0 +1,13 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Pure-Starlark core shared by Bazel and Buck2."""
+
+exports_files([
+    "BUCK",
+    "exports.bzl",
+    "graph.bzl",
+    "manifest.bzl",
+    "test_policy.bzl",
+    "validation.bzl",
+])

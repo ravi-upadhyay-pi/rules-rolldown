@@ -1,0 +1,12 @@
+# Copyright 2026 Google LLC.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Root Bazel package for rules-rolldown."""
+
+exports_files([
+    "LICENSE",
+    "README.md",
+    "BUCK",
+    "defs.bzl",
+    ".buckconfig",
+])
