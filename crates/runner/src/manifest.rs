@@ -1,0 +1,205 @@
+//! JSON contracts written by the Bazel and Buck2 adapters and read by the runner.
+
+use anyhow::{Context, Result};
+use clap::ValueEnum;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// One library in a link: first-party sources, or an npm package when `package` is set.
+///
+/// `srcs` and `exports` use logical paths, which are the same whether a file is checked in,
+/// generated, or compiled ahead of time.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Library {
+    /// Unique target label.
+    pub id: String,
+    /// Bare import name such as `@app/ui`; empty when only relative imports are used.
+    pub name: String,
+    /// Logical path to file on disk.
+    pub srcs: BTreeMap<String, PathBuf>,
+    /// Public subpath (`.` or `./badge`) to logical path; `None` makes every source public.
+    pub exports: Option<BTreeMap<String, String>>,
+    /// Import name to library id. Unnamed libraries are keyed by their id.
+    pub deps: BTreeMap<String, String>,
+    pub define: BTreeMap<String, String>,
+    pub tsconfig: TsConfig,
+    /// File extension to loader name, overriding [`Loader::for_path`].
+    pub module_types: BTreeMap<String, Loader>,
+    /// Logical paths that run on import. `None` lets Rolldown analyze each module.
+    pub side_effects: Option<Vec<String>>,
+    pub platforms: Vec<Platform>,
+    pub plugins: Vec<PluginUse>,
+    /// Specifiers this library expects the bundle's plugins to provide.
+    pub bundle_imports: Vec<String>,
+    /// Direct deps exempt from the unused-dependency check.
+    pub keep_deps: Vec<String>,
+    /// Directory written by `compile`; `None` compiles `srcs` in memory.
+    pub compiled: Option<PathBuf>,
+    /// npm package directory containing `package.json`.
+    pub package: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TsConfig {
+    pub jsx_import_source: Option<String>,
+    pub jsx_factory: Option<String>,
+    pub jsx_fragment_factory: Option<String>,
+    pub experimental_decorators: bool,
+}
+
+/// A plugin attached to a library or bundle.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginUse {
+    pub name: String,
+    #[serde(default)]
+    pub options: Map<String, Value>,
+    pub modes: Vec<Mode>,
+}
+
+/// Everything needed to link one bundle, test, or dev build.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bundle {
+    pub label: String,
+    /// Output name to the module it starts from.
+    pub entries: BTreeMap<String, Entry>,
+    pub libraries: Vec<Library>,
+    pub platform: Platform,
+    pub mode: Mode,
+    pub format: Format,
+    /// Browser or ECMAScript target such as `es2020`; empty keeps modern syntax.
+    pub target: String,
+    pub define: BTreeMap<String, String>,
+    pub plugins: Vec<PluginUse>,
+    pub minify: bool,
+    pub sourcemap: bool,
+    pub single_file: bool,
+    /// Keeps the exact import order across chunks, at the cost of larger output.
+    pub strict_execution_order: bool,
+    /// Output path to file on disk, copied unchanged.
+    pub static_files: BTreeMap<String, PathBuf>,
+    /// Libraries whose private files the entries may import.
+    pub associates: Vec<String>,
+    /// Keeps `node:` imports external on the browser platform, for tests running in Node.
+    pub allow_node_builtins: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub library: String,
+    /// Logical path; `None` selects the library's `.` export.
+    pub path: Option<String>,
+}
+
+/// One library plus the public surface of its direct dependencies.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSpec {
+    pub library: Library,
+    pub deps: Vec<Library>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    #[default]
+    Browser,
+    Node,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Development,
+    #[default]
+    Production,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 2] = [Mode::Development, Mode::Production];
+
+    /// Value of `process.env.NODE_ENV` and the matching package `exports` condition.
+    pub fn node_env(self) -> &'static str {
+        match self {
+            Mode::Development => "development",
+            Mode::Production => "production",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    #[default]
+    Esm,
+    Cjs,
+    Iife,
+}
+
+/// How a file becomes a module.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Loader {
+    Code,
+    Css,
+    Json,
+    Text,
+    DataUrl,
+    /// Copies the file into the output and exports its URL.
+    Url,
+}
+
+impl Loader {
+    pub fn for_path(path: &str) -> Loader {
+        match extension(path) {
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "" => Loader::Code,
+            "css" => Loader::Css,
+            "json" => Loader::Json,
+            "txt" | "md" => Loader::Text,
+            _ => Loader::Url,
+        }
+    }
+}
+
+impl Library {
+    pub fn loader(&self, path: &str) -> Loader {
+        let suffix = format!(".{}", extension(path));
+        self.module_types.get(&suffix).copied().unwrap_or_else(|| Loader::for_path(path))
+    }
+
+    /// Whether another library may import `path` directly.
+    pub fn is_public(&self, path: &str) -> bool {
+        self.exports
+            .as_ref()
+            .is_none_or(|exports| exports.values().any(|exported| exported == path))
+    }
+}
+
+pub fn extension(path: &str) -> &str {
+    Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default()
+}
+
+/// `.d.ts` files carry types only and never become modules.
+pub fn is_declaration(path: &str) -> bool {
+    [".d.ts", ".d.mts", ".d.cts"].iter().any(|suffix| path.ends_with(suffix))
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+pub fn write_file(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, content).with_context(|| format!("writing {}", path.display()))
+}

@@ -1,9 +1,0 @@
-[package]
-name = "oxc_banner_plugin"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-rules_rolldown_plugin = { path = "../../rolldown_plugin" }
-serde.workspace = true

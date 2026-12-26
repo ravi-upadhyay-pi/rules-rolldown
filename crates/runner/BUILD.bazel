@@ -1,0 +1,40 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "rules_rolldown",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+# Builds small projects and runs their bundles; shared with the npm tests.
+filegroup(
+    name = "test_support",
+    srcs = ["tests/common/mod.rs"],
+    visibility = ["//crates/npm:__pkg__"],
+)
+
+[
+    rust_test(
+        name = name + "_test",
+        srcs = [
+            ":test_support",
+            "tests/%s.rs" % name,
+        ],
+        crate_root = "tests/%s.rs" % name,
+        edition = "2024",
+        deps = [":rules_rolldown"] + all_crate_deps(
+            normal = True,
+            normal_dev = True,
+        ),
+    )
+    for name in [
+        "check",
+        "npm",
+        "parity",
+        "plugins",
+    ]
+]

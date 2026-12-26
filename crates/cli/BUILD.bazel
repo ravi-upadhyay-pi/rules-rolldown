@@ -1,0 +1,13 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+rust_binary(
+    name = "rolldown-runner",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/plugins/banner:banner_plugin",
+        "//crates/plugins/html:html_plugin",
+        "//crates/runner:rules_rolldown",
+    ],
+)
