@@ -1,38 +1,47 @@
 # rules-rolldown
 
-Dual **Bazel (Bzlmod)** and **Buck2** build rules for modern TypeScript and JavaScript web applications powered directly by real **Rolldown** and **Oxc** — with zero `package.json` or `node_modules` sprawl.
+Dual **Bazel (Bzlmod)** and **Buck2** build rules for TypeScript and JavaScript applications, powered directly by **Rolldown** and **Oxc** — with zero `package.json` or `node_modules` sprawl.
 
-## Architecture
+## Internal Rules & Guarantees
 
-| Directory | Role |
+### Library vs. Bundle Isolation
+
+- **Library plugins stay inside their library.** Plugins on `rolldown_lib(plugins = [...])` are allowlist-scoped to only that library's own `srcs` and `assets`. They never leak to dependents or dependencies, and they always run before bundle plugins.
+- **Bundle plugins never touch library code.** Plugins on `rolldown_bundle(plugins = [...])` operate on bundle-level outputs (`render_chunk`, `generate_bundle`, banners/footers), virtual modules, and bundle-owned `assets`. They never run `load`, `transform`, or `transform_ast` on files owned by any `rolldown_lib` (neither `prebundle = False` raw sources nor `prebundle = True` `.mjs` chunks).
+- **Per-library `tsconfig` and `define` never get overridden.** Per-library `tsconfig` (JSX) and `define` apply strictly to that library's own `srcs`. Bundle `define` applies only to keys not already defined by a library, and never rewrites `prebundle = True` libraries — in both prod and dev builds.
+- **Fail-fast unused plugins.** Any user-declared plugin that matches zero files or outputs fails the build instead of silently doing nothing.
+
+### `prebundle = False` vs. `prebundle = True`
+
+- **`prebundle = False` (default):** Emits zero `.mjs` files and runs zero bundle actions — only metadata-only `OxcDepCheck`. Raw TypeScript/JavaScript sources forward directly to the final bundle.
+- **`prebundle = True`:** Compiles a cached `<name>_prebundle/` directory (`<stem>.mjs` entries plus shared `chunk-*.mjs` splits) with all `deps` externalized and excluded from action inputs, so upstream edits never invalidate its cache. Its prod plugins run once during prebundling and never re-run at bundle time.
+
+### Boundaries & Dependency Checking
+
+- **Explicit `exports` + `module_name`:** Libraries declare explicit public entrypoints (`module_name = "@app/ui"`, `exports = {".": "ui/button.ts", "./badge": "ui/badge.ts"}`) with no `*` wildcards. Unexported files remain private and cannot be imported by other targets.
+- **Metadata-only `OxcDepCheck`:** Parses each library's own sources with Oxc (without reading upstream file contents) to enforce strict direct dependencies, catch unused dependencies (with `keep_deps` as an explicit escape hatch), validate `exports`, check JSX/CSS imports, and block `node:*` built-ins on `platform = "browser"` targets.
+
+### Bundles, CLI Synthesis, Dev Mode & Tests
+
+- **No `srcs` on bundles:** `rolldown_bundle` rejects `srcs`; it only accepts `rolldown_lib` targets in `dep`/`deps`/`entries` plus static `assets`/`data`.
+- **Single-binary plugin CLI:** `rolldown_cli(name, plugins = [...])` links all Rust plugins once into one native binary with zero IPC overhead. Targets without custom plugins automatically reuse the default prebuilt CLI.
+- **Raw-source dev mode:** `rolldown_dev` reads raw sources for **all** libraries — including `prebundle = True` — for fast live rebuilds with full prod/dev parity.
+- **Strict test environments:** `rolldown_test` defaults to `happy-dom`; `env = "browser"` is strictly gated on `screenshot = True`. White-box unit tests declare `associates = [...]` to access raw sources with relaxed `exports`.
+
+## Repository Layout
+
+| Directory | Purpose |
 |---|---|
-| `starlark/` | Pure-Starlark core shared by Bazel and Buck2 (zero build-system globals): load-time validation, `exports` lowering & stem calculation, graph ownership & scope serialization, manifest/CLI builders, and browser-only-for-screenshots test policy. |
-| `bazel/` | Thin Bazel 9 (Bzlmod) adapter with O(1) `depset` propagation, `OutputGroupInfo(_validation = ...)` for `OxcDepCheck`, composable `rolldown_cli`, `rolldown_plugin`/`oxc_plugin`, `rolldown_lib`, `rolldown_npm_lib`, `rolldown_bundle`, `rolldown_dev`, and `rolldown_test`. |
-| `buck2/` | Thin Buck2 adapter wrapping the exact same `starlark/` core with `transitive_set()` merges, `DefaultInfo`, `RunInfo`, and `ExternalRunnerTestInfo` (re-exported at root `//:defs.bzl`). |
-| `crates/` | Real Rust workspace backed by `rolldown` and `oxc_parser`: `oxc_resolve`, `oxc_depcheck`, `rolldown_plugin` SDK (`rules_rolldown_plugin`), `rolldown_runner` CLI, and first-party plugins (`oxc_banner_plugin`, `oxc_define_plugin`, `rolldown_plugin_html`). |
-| `examples/basic_app/` | Complete TypeScript + JS example demonstrating `rolldown_npm_lib`, `prebundle = False`, multi-export `prebundle = True`, scoped plugins, HTML emission, dev serving, and white-box tests under both `BUILD.bazel` and `BUCK`. |
-
-### Core Design Principles
-
-- **Transparent vs. Prebundled Libraries**:
-  - `rolldown_lib(prebundle = False)` runs **zero** bundle actions — it validates imports with metadata-only `OxcDepCheck` and forwards raw TypeScript/JavaScript sources transparently in O(1).
-  - `rolldown_lib(prebundle = True)` compiles a cached multi-entry/multi-chunk `<name>_prebundle/` ESM directory (`<stem>.mjs` + shared `chunk-*.mjs`) with declared dependencies externalized and **excluded from action inputs**, so upstream edits never invalidate its cache.
-- **Explicit `exports` + `module_name` Boundaries**:
-  - Declare package-style exports (`module_name = "@app/ui"`, `exports = {".": "ui/button.ts", "./badge": "ui/badge.ts"}`) enforced statically by `oxc-depcheck` and at bundle time by `WorkspacePlugin`. Wildcard `*` exports are disallowed.
-- **Metadata-Only `OxcDepCheck`**:
-  - Powered by `oxc_parser`, checking strict direct deps, unused deps, `keep_deps`, `exports` boundaries, JSX runtimes, CSS `@import`/`url(...)`, and `browser` vs. `node` platform built-ins without reading upstream file contents.
-- **Single-Binary Composable Plugins (`rolldown_cli` & `ScopedPlugin`)**:
-  - `rolldown_cli(name, plugins = [...])` links all Rust `rolldown_plugin::Plugin` crates once into a single binary with zero per-plugin IPC overhead. Targets without custom plugins automatically reuse the prebuilt default CLI.
-  - Per-library plugins are allowlist-scoped via `ScopedPlugin` to only that library's own `srcs`/`assets`, with fail-fast usage tracking when an attached plugin matches zero files.
-- **Clean Bundles & Raw-Source Dev Mode**:
-  - `rolldown_bundle` intentionally rejects `srcs` — accepting only `rolldown_lib` targets in `dep`/`deps`/`entries` plus static `assets`/`data`.
-  - `rolldown_dev` consumes raw sources for **both** `prebundle = True` and `prebundle = False` libraries so live development stays fast with full prod/dev parity.
-- **Strict Test Policy**:
-  - `rolldown_test` defaults to `happy-dom`; `env = "browser"` is strictly gated on `screenshot = True`. White-box unit tests use `associates = [...]` to access raw sources with relaxed `exports`.
+| `starlark/` | Pure-Starlark core shared by Bazel and Buck2 (zero build-system globals): validation, `exports` lowering, graph ownership, manifest/CLI builders, and test policy. |
+| `bazel/` | Thin Bazel (Bzlmod) adapter exposing `rolldown_cli`, `rolldown_plugin`, `rolldown_lib`, `rolldown_npm_lib`, `rolldown_bundle`, `rolldown_dev`, and `rolldown_test`. |
+| `buck2/` | Thin Buck2 adapter wrapping the same `starlark/` core (re-exported at root `//:defs.bzl`). |
+| `crates/` | Rust workspace built on `rolldown` and `oxc`: `oxc_resolve`, `oxc_depcheck`, `rolldown_plugin` SDK, `rolldown_runner` CLI, and built-in plugins (`oxc_banner_plugin`, `oxc_define_plugin`, `rolldown_plugin_html`). |
+| `examples/basic_app/` | End-to-end TypeScript example with both `BUILD.bazel` and `BUCK`. |
+| `tests/` | Starlark unit/purity tests, Buck2 parity tests, `oxc-depcheck` tests, and Bazel bundle E2E tests. |
 
 ## Quick Start
 
-### Cargo (Rust workspace & real Rolldown integration tests)
+### Rust Workspace (Cargo)
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml
@@ -40,7 +49,7 @@ cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
 cargo fmt --manifest-path crates/Cargo.toml --all --check
 ```
 
-### Bazel (Bzlmod, Bazel 9.4.0)
+### Bazel (Bzlmod)
 
 ```sh
 bazel test //...
