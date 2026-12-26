@@ -2,10 +2,12 @@
 //! (`--build-mode lib`) and single-file or directory application bundling (`--build-mode bundle`).
 
 use crate::define_plugin::{BundleDefineEntry, ScopeDefineEntry, ScopedDefinePlugin};
-use crate::manifest::{prebundle_entry_stem, OxcManifest};
+use crate::manifest::{prebundle_entry_stem, OxcManifest, ScopeSpec};
 use crate::registry::PluginRegistry;
 use crate::scope_jsx_plugin::{ScopeJsxEntry, ScopeJsxPlugin};
-use crate::scoped_plugin::{verify_plugin_usage, PluginScope, PluginUsageTracker};
+use crate::scoped_plugin::{
+    norm_short_path, verify_plugin_usage, BundleScope, PluginScope, PluginUsageTracker,
+};
 use crate::workspace_plugin::{FileOrigin, WorkspacePlugin};
 use anyhow::{anyhow, bail, Result};
 use clap::Args;
@@ -240,30 +242,24 @@ pub fn build_bundler_setup_with_manifest_path(
 
     let mut plugins: Vec<Arc<dyn Pluginable>> = Vec::new();
     let mut trackers: Vec<Arc<PluginUsageTracker>> = Vec::new();
-    for spec in &manifest.bundle_plugins {
-        let inst = registry.instantiate_bundle(
-            &spec.plugin,
-            &spec.options,
-            Arc::clone(&short_by_fs),
-            spec.track_usage,
-            &manifest.label,
-        )?;
-        plugins.push(inst.plugin);
-        if let Some(t) = inst.tracker {
-            trackers.push(t);
-        }
-    }
     let mut define_entries = Vec::new();
     let mut jsx_entries = Vec::new();
+    let mut excluded_lib_short_paths = FxHashSet::default();
     let mut prebundled_define_skips = FxHashSet::default();
+    // Push library-scoped plugins BEFORE bundle plugins so libraries always own first crack at
+    // their own files, while collecting every library-owned short path to exclude from bundle plugins.
     for scope in &manifest.scopes {
         let allowed: FxHashSet<String> = scope
             .srcs
             .iter()
             .chain(scope.assets.iter())
-            .cloned()
+            .map(|p| norm_short_path(p))
             .collect();
-        let watched: FxHashSet<String> = scope.plugin_inputs.iter().cloned().collect();
+        let watched: FxHashSet<String> = scope
+            .plugin_inputs
+            .iter()
+            .map(|p| norm_short_path(p))
+            .collect();
         for spec in &scope.plugins {
             let inst = registry.instantiate_scoped(
                 &spec.plugin,
@@ -284,7 +280,7 @@ pub fn build_bundler_setup_with_manifest_path(
         if !scope.define.is_empty() {
             define_entries.push(ScopeDefineEntry {
                 label: scope.label.clone(),
-                allowed_short_paths: scope.srcs.iter().cloned().collect(),
+                allowed_short_paths: scope.srcs.iter().map(|p| norm_short_path(p)).collect(),
                 defines: scope.define.clone(),
             });
         }
@@ -292,13 +288,29 @@ pub fn build_bundler_setup_with_manifest_path(
         if !jsx_cfg.is_empty() {
             jsx_entries.push(ScopeJsxEntry {
                 label: scope.label.clone(),
-                allowed_short_paths: scope.srcs.iter().cloned().collect(),
+                allowed_short_paths: scope.srcs.iter().map(|p| norm_short_path(p)).collect(),
                 config: jsx_cfg,
             });
         }
+        collect_scope_owned_paths(scope, &short_by_fs, true, &mut excluded_lib_short_paths);
         if scope.prebundled {
-            prebundled_define_skips.extend(scope.srcs.iter().cloned());
-            prebundled_define_skips.extend(scope.prebundle_files.iter().cloned());
+            collect_scope_owned_paths(scope, &short_by_fs, false, &mut prebundled_define_skips);
+        }
+    }
+    for spec in &manifest.bundle_plugins {
+        let inst = registry.instantiate_bundle(
+            &spec.plugin,
+            &spec.options,
+            BundleScope {
+                label: manifest.label.clone(),
+                excluded_lib_short_paths: excluded_lib_short_paths.clone(),
+            },
+            Arc::clone(&short_by_fs),
+            spec.track_usage,
+        )?;
+        plugins.push(inst.plugin);
+        if let Some(t) = inst.tracker {
+            trackers.push(t);
         }
     }
     if !jsx_entries.is_empty() {
@@ -307,11 +319,9 @@ pub fn build_bundler_setup_with_manifest_path(
             plugins.push(Arc::new(jsx_plugin));
         }
     }
-    let scope_bundle_defines = settings.dev_mode
-        && !settings.external_deps
-        && !manifest.define.is_empty()
-        && !prebundled_define_skips.is_empty();
-    let bundle_define_entry = scope_bundle_defines.then(|| BundleDefineEntry {
+    // Always route manifest `define` through `ScopedDefinePlugin` in both prod and dev builds so
+    // bundle defines never override library defines or rewrite prebundled library artifacts.
+    let bundle_define_entry = (!manifest.define.is_empty()).then(|| BundleDefineEntry {
         label: manifest.label.clone(),
         defines: manifest.define.clone(),
         skip_short_paths: prebundled_define_skips,
@@ -332,7 +342,6 @@ pub fn build_bundler_setup_with_manifest_path(
         settings,
         is_prebundle_dir,
         is_node,
-        scope_bundle_defines,
         cwd,
         input,
         format,
@@ -347,6 +356,32 @@ pub fn build_bundler_setup_with_manifest_path(
         is_prebundle_dir,
         declared_entry_stems,
     })
+}
+
+fn collect_scope_owned_paths(
+    scope: &ScopeSpec,
+    short_by_fs: &FxHashMap<PathBuf, String>,
+    include_assets: bool,
+    out: &mut FxHashSet<String>,
+) {
+    out.extend(scope.srcs.iter().map(|p| norm_short_path(p)));
+    out.extend(scope.prebundle_files.iter().map(|p| norm_short_path(p)));
+    out.extend(scope.exports.values().map(|p| norm_short_path(p)));
+    if include_assets {
+        out.extend(scope.assets.iter().map(|p| norm_short_path(p)));
+    }
+    for pb_dir in &scope.prebundle_dirs {
+        let trimmed = pb_dir.trim_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let prefix = format!("{trimmed}/");
+        for short in short_by_fs.values() {
+            if short.starts_with(&prefix) {
+                out.insert(short.clone());
+            }
+        }
+    }
 }
 
 fn resolve_bundle_inputs(
@@ -617,7 +652,6 @@ fn build_bundler_options(
     settings: &BundleSettings,
     is_prebundle_dir: bool,
     is_node: bool,
-    scope_bundle_defines: bool,
     cwd: &Path,
     input: Option<Vec<InputItem>>,
     format: OutputFormat,
@@ -643,23 +677,8 @@ fn build_bundler_options(
             Box::pin(async move { Ok(mapped) })
         }))
     });
-    let define = if settings.external_deps || is_node {
-        (!manifest.define.is_empty()).then(|| {
-            manifest
-                .define
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        })
-    } else if scope_bundle_defines {
-        Some(once(("process.env.NODE_ENV".to_string(), node_env.to_string())).collect())
-    } else {
-        Some(
-            once(("process.env.NODE_ENV".to_string(), node_env.to_string()))
-                .chain(manifest.define.iter().map(|(k, v)| (k.clone(), v.clone())))
-                .collect(),
-        )
-    };
+    let define = (!settings.external_deps && !is_node)
+        .then(|| once(("process.env.NODE_ENV".to_string(), node_env.to_string())).collect());
     let target =
         (!settings.external_deps && !manifest.target.is_empty() && manifest.target != "esnext")
             .then(|| Either::Left(manifest.target.clone()));

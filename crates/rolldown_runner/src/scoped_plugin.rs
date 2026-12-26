@@ -33,6 +33,34 @@ pub struct PluginScope {
     pub watched_short_paths: FxHashSet<String>,
 }
 
+/// Explicit exclusion scope for a bundle-level plugin instance.
+#[derive(Debug, Clone, Default)]
+pub struct BundleScope {
+    pub label: String,
+    /// Library-owned short paths (`srcs`, `assets`, `prebundle_files`, `exports`, and files under
+    /// `prebundle_dirs`) that bundle plugins must never load or transform.
+    pub excluded_lib_short_paths: FxHashSet<String>,
+}
+
+/// Scoping mode enforced by [`ScopedPlugin`].
+#[derive(Debug, Clone)]
+pub enum PluginScopeMode {
+    /// Library-scoped plugin restricted to its own `srcs`, `assets`, and owned virtual IDs.
+    LibraryAllowlist(PluginScope),
+    /// Bundle-scoped plugin permitted on bundle hooks, virtual modules, and bundle assets,
+    /// while excluded from loading or transforming any library-owned files.
+    BundleExcludeLibs(BundleScope),
+}
+
+impl PluginScopeMode {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::LibraryAllowlist(scope) => &scope.label,
+            Self::BundleExcludeLibs(bundle) => &bundle.label,
+        }
+    }
+}
+
 /// Tracks whether an active user-declared plugin matched any files or bundle outputs.
 #[derive(Debug)]
 pub struct PluginUsageTracker {
@@ -148,6 +176,12 @@ pub(crate) fn extract_plugin_tag(id: &str) -> Option<(&str, String)> {
     Some((tag, stripped))
 }
 
+pub(crate) fn norm_short_path(path: &str) -> String {
+    path.trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
+
 pub(crate) fn lookup_by_short_path<'a, V>(
     id: &str,
     short_by_fs: &FxHashMap<PathBuf, String>,
@@ -155,16 +189,17 @@ pub(crate) fn lookup_by_short_path<'a, V>(
 ) -> Option<&'a V> {
     let clean = id.split_once('?').map_or(id, |(s, _)| s);
     if let Some(short) = short_by_fs.get(Path::new(clean)) {
-        if let Some(v) = table.get(short) {
-            return Some(v);
-        }
+        return table.get(short);
     }
-    if let Some(v) = table.get(clean) {
+    let norm = norm_short_path(clean);
+    if let Some(v) = table.get(&norm) {
         return Some(v);
     }
-    clean
-        .match_indices('/')
-        .find_map(|(i, _)| table.get(&clean[i + 1..]))
+    Path::new(clean).is_absolute().then(|| {
+        clean
+            .match_indices('/')
+            .find_map(|(i, _)| table.get(&clean[i + 1..]))
+    })?
 }
 
 pub(crate) fn id_in_short_path_set(
@@ -176,14 +211,15 @@ pub(crate) fn id_in_short_path_set(
         return false;
     }
     let clean = id.split_once('?').map_or(id, |(s, _)| s);
-    if short_by_fs
-        .get(Path::new(clean))
-        .is_some_and(|s| allowed.contains(s))
-    {
+    if let Some(short) = short_by_fs.get(Path::new(clean)) {
+        return allowed.contains(short);
+    }
+    let norm = norm_short_path(clean);
+    if allowed.contains(&norm) {
         return true;
     }
-    allowed.contains(clean)
-        || clean
+    Path::new(clean).is_absolute()
+        && clean
             .match_indices('/')
             .any(|(i, _)| allowed.contains(&clean[i + 1..]))
 }
@@ -216,12 +252,13 @@ fn bundle_fingerprint(bundle: &[Output]) -> Vec<(String, usize, u64)> {
         .collect()
 }
 
-/// Static-dispatch wrapper providing explicit allowlist scoping, `?__oxc_p=<tag>` auto-namespacing,
-/// scoped `hot_update`, and fail-fast usage tracking for any `rolldown_plugin::Plugin`.
+/// Static-dispatch wrapper enforcing library allowlist isolation, bundle library-exclusion,
+/// `?__oxc_p=<tag>` auto-namespacing, scoped `hot_update`, and fail-fast usage tracking for any
+/// `rolldown_plugin::Plugin`.
 #[derive(Debug)]
 pub struct ScopedPlugin<P> {
     inner: P,
-    scope: Option<PluginScope>,
+    scope: PluginScopeMode,
     plugin_tag: String,
     short_by_fs: Arc<FxHashMap<PathBuf, String>>,
     owned_virtual_ids: RwLock<FxHashSet<String>>,
@@ -232,10 +269,9 @@ impl<P: Plugin> ScopedPlugin<P> {
     pub fn new(
         plugin_id: &'static str,
         inner: P,
-        scope: Option<PluginScope>,
+        scope: PluginScopeMode,
         short_by_fs: Arc<FxHashMap<PathBuf, String>>,
         track_usage: bool,
-        scope_label: String,
     ) -> (Self, Option<Arc<PluginUsageTracker>>) {
         Self::new_with_options(
             plugin_id,
@@ -244,7 +280,6 @@ impl<P: Plugin> ScopedPlugin<P> {
             scope,
             short_by_fs,
             track_usage,
-            scope_label,
         )
     }
 
@@ -252,14 +287,18 @@ impl<P: Plugin> ScopedPlugin<P> {
         plugin_id: &'static str,
         options: &Value,
         inner: P,
-        scope: Option<PluginScope>,
+        scope: PluginScopeMode,
         short_by_fs: Arc<FxHashMap<PathBuf, String>>,
         track_usage: bool,
-        scope_label: String,
     ) -> (Self, Option<Arc<PluginUsageTracker>>) {
         let observable = has_observable_hooks(inner.register_hook_usage());
-        let tracker = track_usage
-            .then(|| Arc::new(PluginUsageTracker::new(plugin_id, scope_label, observable)));
+        let tracker = track_usage.then(|| {
+            Arc::new(PluginUsageTracker::new(
+                plugin_id,
+                scope.label().to_string(),
+                observable,
+            ))
+        });
         let plugin_tag = compute_plugin_tag(plugin_id, options);
         let wrapped = Self {
             inner,
@@ -283,24 +322,35 @@ impl<P: Plugin> ScopedPlugin<P> {
     }
 
     fn resolve_for_inner<'a>(&self, id: &'a str) -> Option<Cow<'a, str>> {
-        let Some(scope) = &self.scope else {
-            return Some(Cow::Borrowed(id));
-        };
-        if let Some((tag, stripped)) = extract_plugin_tag(id) {
-            return (tag == self.plugin_tag).then_some(Cow::Owned(stripped));
+        match &self.scope {
+            PluginScopeMode::LibraryAllowlist(scope) => {
+                if let Some((tag, stripped)) = extract_plugin_tag(id) {
+                    return (tag == self.plugin_tag).then_some(Cow::Owned(stripped));
+                }
+                id_in_short_path_set(id, &self.short_by_fs, &scope.allowed_short_paths)
+                    .then_some(Cow::Borrowed(id))
+            }
+            PluginScopeMode::BundleExcludeLibs(bundle) => {
+                if extract_plugin_tag(id).is_some() {
+                    return None;
+                }
+                if id.starts_with('\0') {
+                    return Some(Cow::Borrowed(id));
+                }
+                (!id_in_short_path_set(id, &self.short_by_fs, &bundle.excluded_lib_short_paths))
+                    .then_some(Cow::Borrowed(id))
+            }
         }
-        if id_in_short_path_set(id, &self.short_by_fs, &scope.allowed_short_paths) {
-            return Some(Cow::Borrowed(id));
-        }
-        None
     }
 
     fn is_watched_path(&self, path: &str) -> bool {
-        let Some(scope) = &self.scope else {
-            return true;
-        };
-        self.resolve_for_inner(path).is_some()
-            || id_in_short_path_set(path, &self.short_by_fs, &scope.watched_short_paths)
+        match &self.scope {
+            PluginScopeMode::LibraryAllowlist(scope) => {
+                self.resolve_for_inner(path).is_some()
+                    || id_in_short_path_set(path, &self.short_by_fs, &scope.watched_short_paths)
+            }
+            PluginScopeMode::BundleExcludeLibs(_) => self.resolve_for_inner(path).is_some(),
+        }
     }
 
     fn partition_hot_update_modules(
@@ -483,7 +533,14 @@ impl<P: Plugin> Plugin for ScopedPlugin<P> {
         ctx: &PluginContext,
         args: &HookResolveIdArgs<'_>,
     ) -> HookResolveIdReturn {
-        let Some(scope) = &self.scope else {
+        let PluginScopeMode::LibraryAllowlist(scope) = &self.scope else {
+            if extract_plugin_tag(args.specifier).is_some()
+                || args
+                    .importer
+                    .is_some_and(|imp| extract_plugin_tag(imp).is_some())
+            {
+                return Ok(None);
+            }
             let out = self.inner.resolve_id(ctx, args).await?;
             if out.is_some() {
                 self.record_hit();
@@ -660,7 +717,7 @@ impl<P: Plugin> Plugin for ScopedPlugin<P> {
         ctx: &PluginContext,
         args: &HookHotUpdateArgs,
     ) -> HookHotUpdateReturn {
-        let Some(scope) = &self.scope else {
+        let PluginScopeMode::LibraryAllowlist(scope) = &self.scope else {
             return self.inner.hot_update(ctx, args).await;
         };
         let Some((inner_args, out_of_scope_modules)) = self.partition_hot_update_modules(args)

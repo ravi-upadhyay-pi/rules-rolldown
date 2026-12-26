@@ -1,6 +1,6 @@
 //! Per-scope inline JSX pragma injection plugin (`ScopeJsxPlugin`).
 
-use crate::scoped_plugin::lookup_by_short_path;
+use crate::scoped_plugin::{lookup_by_short_path, norm_short_path};
 use anyhow::{bail, Result};
 use rolldown_common::ModuleType;
 use rolldown_plugin::{
@@ -95,7 +95,7 @@ impl ScopeJsxPlugin {
             let idx = pragmas.len();
             pragmas.push(pragma);
             for sp in &entry.allowed_short_paths {
-                scope_by_short.insert(sp.clone(), idx);
+                scope_by_short.insert(norm_short_path(sp), idx);
             }
         }
         Ok(Self {
