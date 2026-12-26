@@ -1,0 +1,24 @@
+load("//bazel:defs.bzl", "npm_lock_test", "rolldown_bundle", "rolldown_lib")
+
+exports_files(["npm_lock.json"])
+
+# Installs a simulated DOM in Node before a `rolldown_test`.
+rolldown_bundle(
+    name = "happy_dom",
+    entry = ":register",
+    platform = "node",
+    visibility = ["//visibility:public"],
+)
+
+rolldown_lib(
+    name = "register",
+    srcs = ["register.ts"],
+    platforms = ["node"],
+    deps = ["@rules_rolldown_npm//@happy-dom/global-registrator"],
+)
+
+npm_lock_test(
+    name = "npm_lock_test",
+    generated = "npm_lock.json",
+    lockfile = "package-lock.json",
+)

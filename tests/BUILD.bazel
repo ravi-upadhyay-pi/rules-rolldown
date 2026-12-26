@@ -1,82 +1,60 @@
-"""Automated Bazel verification suite for rules-rolldown."""
+load(":cache_test.bzl", "action_inputs_test")
+load(":core_test.bzl", "core_test_suite")
+load(":script_test.bzl", "script_test")
 
-load("//tests:py_test_rule.bzl", "py_unit_test")
-load("//tests:starlark_core_test.bzl", "starlark_core_test")
+core_test_suite(name = "core_test")
 
-starlark_core_test(
-    name = "starlark_core_test",
+# Editing a dependency must not recompile a prebundled library.
+action_inputs_test(
+    name = "compile_ignores_deps_test",
+    ignores = [
+        "greeting",
+        "react",
+    ],
+    mnemonic = "RolldownCompile",
+    reads = ["ui/button.tsx"],
+    target_under_test = "//examples/basic_app:ui",
 )
 
-py_unit_test(
-    name = "starlark_purity_test",
-    src = "starlark_purity_test.py",
+action_inputs_test(
+    name = "check_ignores_deps_test",
+    ignores = [
+        "greeting",
+        "react",
+    ],
+    mnemonic = "RolldownCheck",
+    reads = ["ui/button.tsx"],
+    target_under_test = "//examples/basic_app:ui",
+)
+
+action_inputs_test(
+    name = "bundle_reads_compiled_library_test",
+    ignores = [
+        "ui/button.tsx",
+        "ui.development",
+    ],
+    mnemonic = "RolldownBundle",
+    reads = [
+        "ui.production",
+        "greeting",
+        "react",
+    ],
+    target_under_test = "//examples/basic_app:app",
+)
+
+script_test(
+    name = "adapters_test",
+    src = "adapters_test.py",
     data = [
         "//:defs.bzl",
-        "//bazel:bundle.bzl",
-        "//bazel:check.bzl",
-        "//bazel:defs.bzl",
-        "//bazel:library.bzl",
-        "//bazel:plugin.bzl",
-        "//bazel:providers.bzl",
-        "//bazel:test.bzl",
-        "//buck2:bundle.bzl",
-        "//buck2:defs.bzl",
-        "//buck2:library.bzl",
-        "//buck2:plugin.bzl",
-        "//buck2:providers.bzl",
-        "//buck2:test.bzl",
-        "//starlark:exports.bzl",
-        "//starlark:graph.bzl",
-        "//starlark:manifest.bzl",
-        "//starlark:test_policy.bzl",
-        "//starlark:validation.bzl",
+        "//bazel:sources",
+        "//buck2:sources",
+        "//starlark:sources",
     ],
 )
 
-py_unit_test(
-    name = "buck2_parity_test",
-    src = "buck2_parity_test.py",
-    data = [
-        "//:BUCK",
-        "//:defs.bzl",
-        "//buck2:BUCK",
-        "//buck2:bundle.bzl",
-        "//buck2:defs.bzl",
-        "//buck2:library.bzl",
-        "//buck2:plugin.bzl",
-        "//buck2:providers.bzl",
-        "//buck2:test.bzl",
-        "//crates/oxc_depcheck:BUCK",
-        "//crates/oxc_resolve:BUCK",
-        "//crates/plugins/oxc_banner_plugin:BUCK",
-        "//crates/plugins/oxc_define_plugin:BUCK",
-        "//crates/plugins/rolldown_plugin_html:BUCK",
-        "//crates/rolldown_plugin:BUCK",
-        "//crates/rolldown_runner:BUCK",
-        "//examples/basic_app:BUCK",
-        "//starlark:BUCK",
-        "//starlark:exports.bzl",
-        "//starlark:graph.bzl",
-        "//starlark:manifest.bzl",
-        "//starlark:test_policy.bzl",
-        "//starlark:validation.bzl",
-    ],
-)
-
-py_unit_test(
-    name = "depcheck_e2e_test",
-    src = "depcheck_e2e_test.py",
-    bin_env = {
-        "OXC_DEPCHECK_BIN": "//crates/oxc_depcheck:oxc_depcheck_bin",
-    },
-)
-
-py_unit_test(
-    name = "bundle_e2e_test",
-    src = "bundle_e2e_test.py",
-    data = [
-        "//examples/basic_app:app",
-        "//examples/basic_app:app_dev",
-        "//examples/basic_app:ui",
-    ],
+script_test(
+    name = "app_output_test",
+    src = "app_output_test.py",
+    data = ["//examples/basic_app:app"],
 )

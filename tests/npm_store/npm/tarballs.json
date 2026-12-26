@@ -1,0 +1,60 @@
+{
+  "direct": {
+    "@demo/clock": "@demo/clock@1.2.0",
+    "ms": "ms@3.0.0",
+    "react": "react@19.1.0",
+    "react-dom": "react-dom@19.1.0"
+  },
+  "packages": {
+    "@demo/clock@1.2.0": {
+      "name": "@demo/clock",
+      "version": "1.2.0",
+      "integrity": "sha512-WSsknag7aDR60Ce3TY6kXurFWjKBqXbbw7jaGo8QCBZlzTrH3cCVqAy+RBa0jziG6Le3mXFDXq4RQGpgO0TLAA==",
+      "url": "file:registry/clock-1.2.0.tgz",
+      "deps": {
+        "ms": "ms@2.1.3"
+      }
+    },
+    "ms@2.1.3": {
+      "name": "ms",
+      "version": "2.1.3",
+      "integrity": "sha512-YBXer8cN8mEooinbPct5WEMzhykkYb1QtNAip5A1GAreDxcMdViqKuXBAc0eIPMuB+HvgxycJN7OxNf6omTLfQ==",
+      "url": "file:registry/ms-2.1.3.tgz",
+      "deps": {}
+    },
+    "ms@3.0.0": {
+      "name": "ms",
+      "version": "3.0.0",
+      "integrity": "sha512-a/DXg1SkdYVMs2cfec/iOLBzAW5GFaL4Y0IuCxIlm8wP7U7JdeSCrfqh84/ylviPAu2S0tY7e33lDrAY9tXJdA==",
+      "url": "file:registry/ms-3.0.0.tgz",
+      "deps": {}
+    },
+    "react-dom@19.1.0": {
+      "name": "react-dom",
+      "version": "19.1.0",
+      "integrity": "sha512-zR7MjzxxGZ1wVYhKzrMNTQD8ubYUPQabfgGVVncS9f2BfaYYBKaRg5KpupSPNWOJptei6TmJ148AL7+xnq5M7A==",
+      "url": "file:registry/react-dom-19.1.0.tgz",
+      "deps": {
+        "react": "react@19.1.0",
+        "scheduler": "scheduler@0.26.0"
+      },
+      "peers": {
+        "react": "^19.0.0"
+      }
+    },
+    "react@19.1.0": {
+      "name": "react",
+      "version": "19.1.0",
+      "integrity": "sha512-AD4hpMfev/YvNjXvouRI3J64VuGCpHhGr6239DLjJ/HOH5gVhWq6dZumuVN4GhyuAHDpeeYjk+ZbfLuWWxpWIw==",
+      "url": "file:registry/react-19.1.0.tgz",
+      "deps": {}
+    },
+    "scheduler@0.26.0": {
+      "name": "scheduler",
+      "version": "0.26.0",
+      "integrity": "sha512-eEeQhK47HgDTzOuaXr+QFeukRxAI1JIP5LrWVtWxzgrQKdW8CXHChRVkZ7cPkNRckxCEjjTGa6XXRWsZic5eZQ==",
+      "url": "file:registry/scheduler-0.26.0.tgz",
+      "deps": {}
+    }
+  }
+}
