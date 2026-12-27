@@ -54,10 +54,17 @@ def _rolldown_bundle_impl(ctx):
     return [DefaultInfo(default_output = _run_bundle(ctx, _spec(ctx, ctx.attrs.force_raw)))]
 
 def _rolldown_dev_impl(ctx):
-    spec_file = ctx.actions.write_json("dev.json", _spec(ctx, raw = True), with_inputs = True)
+    # A path without a content hash, so that a rebuild replaces the file the server is watching.
+    dev_json = ctx.actions.declare_output("dev.json", has_content_based_path = False)
+    spec_file = ctx.actions.write_json(
+        dev_json.as_output(),
+        _spec(ctx, raw = True),
+        with_inputs = True,
+    )
     port = str(ctx.attrs.port)
     return [
-        DefaultInfo(),
+        # Building the target updates a server that is already running.
+        DefaultInfo(default_outputs = [dev_json], other_outputs = [spec_file]),
         RunInfo(args = cmd_args(ctx.attrs.cli[RunInfo], "dev", "--spec", spec_file, "--port", port)),
     ]
 
@@ -71,7 +78,7 @@ _ATTRS = PLUGIN_ATTRS | {
     "sourcemap": attrs.bool(default = False),
     "single_file": attrs.bool(default = False),
     "strict_execution_order": attrs.bool(default = False),
-    "static_files": attrs.dict(attrs.string(), attrs.source(), default = {}),
+    "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
     "cli": cli_attr(),
 }
 
@@ -179,7 +186,7 @@ _rolldown_test = rule(
         "associates": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
         "env": attrs.string(default = "happy-dom"),
         "screenshot": attrs.bool(default = False),
-        "static_files": attrs.dict(attrs.string(), attrs.source(), default = {}),
+        "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
         "mode": attrs.string(default = "development"),
         "tsconfig": attrs.string(default = "{}"),
         "force_raw": attrs.bool(default = False),

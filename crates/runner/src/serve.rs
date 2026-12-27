@@ -4,10 +4,12 @@ use crate::manifest::extension;
 use anyhow::Result;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 pub struct Request {
+    /// Decoded path without the leading slash or query.
     pub path: String,
     pub body: String,
 }
@@ -36,35 +38,93 @@ fn answer(
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let path = line.split_whitespace().nth(1).unwrap_or("/");
-    let path = path.split('?').next().unwrap_or("/").trim_start_matches('/').to_string();
+    let mut words = line.split_whitespace();
+    let is_head = words.next() == Some("HEAD");
+    let path = words.next().unwrap_or("/").split('?').next().unwrap_or("/");
+    let path = percent_decode(path.trim_start_matches('/'));
     let mut length = 0;
+    let mut range = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header == "\r\n" {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse()?;
+        let (name, value) = header.split_once(':').unwrap_or_default();
+        match name.to_ascii_lowercase().as_str() {
+            "content-length" => length = value.trim().parse()?,
+            "range" => range = Some(value.trim().to_string()),
+            _ => {}
         }
     }
     let mut body = String::new();
     reader.take(length).read_to_string(&mut body)?;
     let request = Request { path, body };
-    let (status, content) = match respond.lock().unwrap_or_else(PoisonError::into_inner)(&request) {
-        Some(content) => ("200 OK", content),
-        None => ("404 Not Found", b"not found\n".to_vec()),
-    };
+    let (mut status, content) =
+        match respond.lock().unwrap_or_else(PoisonError::into_inner)(&request) {
+            Some(content) => ("200 OK", content),
+            None => ("404 Not Found", b"not found\n".to_vec()),
+        };
+    let mut body = content.as_slice();
+    let mut content_range = String::new();
+    // Media players ask for parts of a file, and only allow seeking if they get them.
+    if status == "200 OK"
+        && let Some(range) = range.as_deref().and_then(|range| parse_range(range, content.len()))
+    {
+        if range.is_empty() {
+            status = "416 Range Not Satisfiable";
+            content_range = format!("Content-Range: bytes */{}\r\n", content.len());
+        } else {
+            status = "206 Partial Content";
+            content_range = format!(
+                "Content-Range: bytes {}-{}/{}\r\n",
+                range.start,
+                range.end - 1,
+                content.len()
+            );
+        }
+        body = &content[range];
+    }
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{content_range}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         content_type(&request.path),
-        content.len()
+        body.len()
     )?;
-    stream.write_all(&content)?;
+    if !is_head {
+        stream.write_all(body)?;
+    }
     Ok(())
+}
+
+/// Reads `bytes=1-5`, `bytes=1-`, or `bytes=-5`. The result is empty if it starts past the end, and
+/// `None` for anything else, which HTTP allows a server to ignore.
+fn parse_range(range: &str, length: usize) -> Option<Range<usize>> {
+    let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
+    if start.is_empty() {
+        return Some(length.saturating_sub(end.parse().ok()?)..length);
+    }
+    let start: usize = start.parse().ok()?;
+    let end = if end.is_empty() { length } else { end.parse::<usize>().ok()?.saturating_add(1) };
+    if start >= length {
+        return Some(0..0);
+    }
+    (start < end).then_some(start..end.min(length))
+}
+
+/// Turns `my%20song.mp3` into `my song.mp3`.
+fn percent_decode(path: &str) -> String {
+    let mut parts = path.split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        match part.get(..2).and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(byte) => {
+                bytes.push(byte);
+                bytes.extend(&part.as_bytes()[2..]);
+            }
+            None => bytes.extend([b"%", part.as_bytes()].concat()),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Only text has a charset; browsers reject streamed WebAssembly whose type has any parameter.
