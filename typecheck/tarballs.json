@@ -1,0 +1,33 @@
+{
+  "direct": {},
+  "packages": {
+    "darwin-arm64": {
+      "name": "@tsrs/darwin-arm64",
+      "version": "7.1.0",
+      "integrity": "sha512-n+Wyajwi6dKXjlyUS7Qh3LVUbJTgUEi1y6C+/s0hMt+zzq/E5F0gtqC8WhUHbxhJeYFR7XFD3TzZVO/hC6n3Qg==",
+      "url": "https://registry.npmjs.org/@tsrs/darwin-arm64/-/darwin-arm64-7.1.0.tgz",
+      "deps": {}
+    },
+    "darwin-x64": {
+      "name": "@tsrs/darwin-x64",
+      "version": "7.1.0",
+      "integrity": "sha512-wN2Rc18yxrbfIg6GEultdmr7pGNlQYFUElk/5vpqJ0lhfjgb0oUhKHlucjLkDlhP85KoNuU6ZhSBTAyi5qQB4g==",
+      "url": "https://registry.npmjs.org/@tsrs/darwin-x64/-/darwin-x64-7.1.0.tgz",
+      "deps": {}
+    },
+    "linux-arm64-musl": {
+      "name": "@tsrs/linux-arm64-musl",
+      "version": "7.1.0",
+      "integrity": "sha512-ZK48+7ARSUJUQyEXZIPZb0lEYJa8sBkKOMzQybIxZg64yjFTvGomKb66n8dOJ+lywCm74J7SpJ3YxeZ5JTdqxA==",
+      "url": "https://registry.npmjs.org/@tsrs/linux-arm64-musl/-/linux-arm64-musl-7.1.0.tgz",
+      "deps": {}
+    },
+    "linux-x64-musl": {
+      "name": "@tsrs/linux-x64-musl",
+      "version": "7.1.0",
+      "integrity": "sha512-dWMDccdQ+/IRiwZ11dveCcTPSxAD+p97y8cYwa8gzolhITRUonSZeiHSZV5mTaCZ80yimL3BWWPjnAyMctFTrA==",
+      "url": "https://registry.npmjs.org/@tsrs/linux-x64-musl/-/linux-x64-musl-7.1.0.tgz",
+      "deps": {}
+    }
+  }
+}

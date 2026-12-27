@@ -97,6 +97,8 @@ def _npm_package_set_impl(ctx):
                 for package in packages
             ]),
             raw_files = files,
+            type_records = depset([struct(spec = package.spec) for package in packages]),
+            type_files = files,
             mode_files = {mode: files for mode in MODES},
         ),
     ]
@@ -157,6 +159,8 @@ def _npm_alias_impl(ctx):
             surface = info.surface,
             records = info.records,
             raw_files = info.raw_files,
+            type_records = info.type_records,
+            type_files = info.type_files,
             mode_files = info.mode_files,
         ),
     ]

@@ -107,6 +107,19 @@ pub struct CheckSpec {
     pub deps: Vec<Library>,
 }
 
+/// One library to type-check, with everything its types can refer to.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypecheckSpec {
+    /// Id of the library to check, which is also in `libraries`.
+    pub library: String,
+    pub libraries: Vec<Library>,
+    /// Import name to id of packages that only provide types, such as `@types/react`.
+    pub types: BTreeMap<String, String>,
+    /// `compilerOptions` added to the defaults.
+    pub options: Map<String, Value>,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {

@@ -11,6 +11,8 @@ RolldownInfo = provider(
         "name": provider_field(str),
         "surface": provider_field(dict),
         "libraries": provider_field(LibrarySet),
+        # `libraries` plus the packages that only provide types.
+        "typed_libraries": provider_field(LibrarySet),
     },
 )
 

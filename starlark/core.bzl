@@ -159,6 +159,22 @@ def surface(spec):
         "package": spec.get("package"),
     }
 
+def typecheck_spec(library, libraries, types, options):
+    """Describes a type check to the runner.
+
+    Args:
+      library: Id of the library to check.
+      libraries: Specs of every library and package that its types can refer to.
+      types: Packages that only provide types, as `struct(id, name)`.
+      options: `compilerOptions` to add to the defaults.
+    """
+    return {
+        "library": library,
+        "libraries": libraries,
+        "types": dep_ids(library, types),
+        "options": options,
+    }
+
 def bundle_spec(
         label,
         entries,

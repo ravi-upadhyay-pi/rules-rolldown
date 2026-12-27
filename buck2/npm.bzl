@@ -86,16 +86,15 @@ _npm_package = rule(
 def _npm_package_set_impl(ctx):
     packages = [target[NpmPackageInfo] for target in ctx.attrs.packages]
     root = packages[0]
+    libraries = ctx.actions.tset(LibrarySet, children = [package.library for package in packages])
     return [
         ctx.attrs.packages[0][DefaultInfo],
         RolldownInfo(
             id = root.id,
             name = root.name,
             surface = npm_spec(id = root.id, name = root.name, package = "", deps = {}),
-            libraries = ctx.actions.tset(
-                LibrarySet,
-                children = [package.library for package in packages],
-            ),
+            libraries = libraries,
+            typed_libraries = libraries,
         ),
     ]
 
@@ -153,6 +152,7 @@ def _npm_alias_impl(ctx):
             name = ctx.attrs.import_name,
             surface = info.surface,
             libraries = info.libraries,
+            typed_libraries = info.typed_libraries,
         ),
     ]
 

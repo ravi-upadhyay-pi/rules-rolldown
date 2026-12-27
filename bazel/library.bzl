@@ -12,7 +12,14 @@ load(
     "logical_path",
     "lower_plugins",
     "surface",
+    "typecheck_spec",
 )
+
+def _lower_typecheck(typecheck):
+    """JSON of the `compilerOptions` in `typecheck`, or an empty string for `False`."""
+    if type(typecheck) == "bool":
+        return "{}" if typecheck else ""
+    return json.encode(typecheck)
 
 PLUGIN_ATTRS = {
     "plugins": attr.string(doc = "JSON list of plugin uses.", default = "[]"),
@@ -34,9 +41,10 @@ def bound_plugins(ctx):
     paths = [file.path for file in ctx.files.plugin_inputs]
     return bind_plugin_inputs(json.decode(ctx.attr.plugins), ctx.attr.plugin_input_keys, paths)
 
-def link_info(deps, spec, own_files, compiled):
+def link_info(deps, spec, own_files, compiled, types = []):
     """Provider for a library, given its spec and `{mode: compiled directory}`."""
     deps = [dep[RolldownInfo] for dep in deps]
+    typed = deps + [package[RolldownInfo] for package in types]
     record = struct(
         spec = json.encode(spec),
         development = compiled.get("development"),
@@ -52,6 +60,11 @@ def link_info(deps, spec, own_files, compiled):
             order = "postorder",
         ),
         raw_files = depset(own_files, transitive = [dep.raw_files for dep in deps]),
+        type_records = depset(
+            [struct(spec = record.spec)],
+            transitive = [dep.type_records for dep in typed],
+        ),
+        type_files = depset(own_files, transitive = [dep.type_files for dep in typed]),
         mode_files = {
             mode: depset(
                 [compiled[mode]] if compiled else own_files,
@@ -86,10 +99,14 @@ def _rolldown_lib_impl(ctx):
         keep_deps = [dep[RolldownInfo].id for dep in ctx.attr.keep_deps],
     )
     compiled = _compile(ctx, spec, own_files) if ctx.attr.prebundle else {}
+    info = link_info(ctx.attr.deps, spec, own_files, compiled, types = ctx.attr.types)
+    validations = [_check(ctx, spec, deps, own_files)]
+    if ctx.attr.typecheck:
+        validations.append(_typecheck(ctx, info))
     return [
         DefaultInfo(files = depset(compiled.values() or ctx.files.srcs)),
-        OutputGroupInfo(_validation = depset([_check(ctx, spec, deps, own_files)])),
-        link_info(ctx.attr.deps, spec, own_files, compiled),
+        OutputGroupInfo(_validation = depset(validations)),
+        info,
     ]
 
 def _check(ctx, spec, deps, own_files):
@@ -105,6 +122,35 @@ def _check(ctx, spec, deps, own_files):
         outputs = [result],
         mnemonic = "RolldownCheck",
         progress_message = "Checking imports of %{label}",
+    )
+    return result
+
+def _typecheck(ctx, info):
+    """Checks types. Unlike `_check`, this reads dependencies, because types come from their code."""
+    spec = typecheck_spec(
+        library = info.id,
+        libraries = [json.decode(record.spec) for record in info.type_records.to_list()],
+        types = [package[RolldownInfo] for package in ctx.attr.types],
+        options = json.decode(ctx.attr.typecheck),
+    )
+    spec_file = ctx.actions.declare_file(ctx.label.name + ".typecheck.json")
+    ctx.actions.write(spec_file, json.encode(spec))
+    result = ctx.actions.declare_file(ctx.label.name + ".typechecked.json")
+    ctx.actions.run(
+        executable = ctx.executable.cli,
+        arguments = [
+            "typecheck",
+            "--spec",
+            spec_file.path,
+            "--tsrs",
+            ctx.file.tsrs.path + "/tsrs",
+            "--out",
+            result.path,
+        ],
+        inputs = depset([spec_file, ctx.file.tsrs], transitive = [info.type_files]),
+        outputs = [result],
+        mnemonic = "RolldownTypecheck",
+        progress_message = "Checking types of %{label}",
     )
     return result
 
@@ -142,11 +188,22 @@ _rolldown_lib = rule(
         "declares_side_effects": attr.bool(),
         "platforms": attr.string_list(default = PLATFORMS),
         "bundle_imports": attr.string_list(),
+        "typecheck": attr.string(doc = "JSON of `compilerOptions`, or empty to skip."),
+        "types": attr.label_list(providers = [RolldownInfo]),
         "cli": CLI,
+        # Set only when needed, because naming it makes Bazel download it.
+        "tsrs": attr.label(allow_single_file = True, cfg = "exec"),
     },
 )
 
-def rolldown_lib(name, srcs, plugins = [], tsconfig = {}, side_effects = None, **kwargs):
+def rolldown_lib(
+        name,
+        srcs,
+        plugins = [],
+        tsconfig = {},
+        side_effects = None,
+        typecheck = False,
+        **kwargs):
     """Declares TypeScript, JavaScript, CSS, and assets that are imported together.
 
     Args:
@@ -156,7 +213,9 @@ def rolldown_lib(name, srcs, plugins = [], tsconfig = {}, side_effects = None, *
       tsconfig: `jsxImportSource`, `jsxFactory`, `jsxFragmentFactory`, `experimentalDecorators`.
       side_effects: Files that must run when imported; `[]` for none. By default each module is
         analyzed.
-      **kwargs: `deps`, `keep_deps` (deps that may be unused), `module_name` (bare import name),
+      typecheck: Whether to report type errors, or a dict of `compilerOptions` to check with.
+      **kwargs: `deps`, `types` (packages that only provide types, such as `@types/react`),
+        `keep_deps` (deps that may be unused), `module_name` (bare import name),
         `exports` (subpath to file; all files are public without it), `prebundle` (compile and
         cache this library on its own), `define`, `module_types` (extension to `code`, `css`,
         `json`, `text`, `dataurl`, or `url`), `platforms`, `bundle_imports` (specifiers that the
@@ -168,5 +227,7 @@ def rolldown_lib(name, srcs, plugins = [], tsconfig = {}, side_effects = None, *
         tsconfig = json.encode(tsconfig),
         side_effects = side_effects or [],
         declares_side_effects = side_effects != None,
+        typecheck = _lower_typecheck(typecheck),
+        tsrs = Label("//typecheck:tsrs") if typecheck != False else None,
         **(plugin_kwargs(plugins) | kwargs)
     )
