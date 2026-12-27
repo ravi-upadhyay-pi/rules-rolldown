@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// One library in a link: first-party sources, or an npm package when `package` is set.
+/// First-party sources that are imported together.
 ///
 /// `srcs` and `exports` use logical paths, which are the same whether a file is checked in,
 /// generated, or compiled ahead of time.
@@ -24,7 +24,7 @@ pub struct Library {
     pub srcs: BTreeMap<String, PathBuf>,
     /// Public subpath (`.` or `./badge`) to logical path; `None` makes every source public.
     pub exports: Option<BTreeMap<String, String>>,
-    /// Import name to library id. Unnamed libraries are keyed by their id.
+    /// Import name to library or package id. Unnamed libraries are keyed by their id.
     pub deps: BTreeMap<String, String>,
     pub define: BTreeMap<String, String>,
     pub tsconfig: TsConfig,
@@ -40,8 +40,23 @@ pub struct Library {
     pub keep_deps: Vec<String>,
     /// Directory written by `compile`; `None` compiles `srcs` in memory.
     pub compiled: Option<PathBuf>,
-    /// npm package directory containing `package.json`.
-    pub package: Option<PathBuf>,
+}
+
+/// An unpacked npm package, whose own `package.json` decides what it exports.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NpmPackage {
+    /// Unique target label.
+    pub id: String,
+    /// Import name, which is also how the package refers to itself.
+    pub name: String,
+    /// Directory containing `package.json`.
+    pub directory: PathBuf,
+    /// Import name to package id.
+    pub deps: BTreeMap<String, String>,
+    /// Public subpath to file in `directory`, taking precedence over `package.json`.
+    #[serde(default)]
+    pub exports: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -70,7 +85,9 @@ pub struct Bundle {
     pub label: String,
     /// Output name to the module it starts from.
     pub entries: BTreeMap<String, Entry>,
+    /// Every library in the link, dependencies first.
     pub libraries: Vec<Library>,
+    pub packages: Vec<NpmPackage>,
     pub platform: Platform,
     pub mode: Mode,
     pub format: Format,
@@ -99,12 +116,13 @@ pub struct Entry {
     pub path: Option<String>,
 }
 
-/// One library plus the public surface of its direct dependencies.
+/// One library plus the public surface of its direct dependencies, without file locations.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckSpec {
     pub library: Library,
-    pub deps: Vec<Library>,
+    pub libraries: Vec<Library>,
+    pub packages: Vec<NpmPackage>,
 }
 
 /// One library to type-check, with everything its types can refer to.
@@ -114,6 +132,7 @@ pub struct TypecheckSpec {
     /// Id of the library to check, which is also in `libraries`.
     pub library: String,
     pub libraries: Vec<Library>,
+    pub packages: Vec<NpmPackage>,
     /// Import name to id of packages that only provide types, such as `@types/react`.
     pub types: BTreeMap<String, String>,
     /// `compilerOptions` added to the defaults.
@@ -186,6 +205,21 @@ impl Library {
     pub fn loader(&self, path: &str) -> Loader {
         let suffix = format!(".{}", extension(path));
         self.module_types.get(&suffix).copied().unwrap_or_else(|| Loader::for_path(path))
+    }
+
+    /// Public subpath to logical path. Without `exports`, a library's only module is its `.`.
+    pub fn public_modules(&self) -> BTreeMap<&str, &str> {
+        if let Some(exports) = &self.exports {
+            return exports
+                .iter()
+                .map(|(subpath, path)| (subpath.as_str(), path.as_str()))
+                .collect();
+        }
+        let mut modules = self.srcs.keys().filter(|path| !is_declaration(path));
+        match (modules.next(), modules.next()) {
+            (Some(only), None) => BTreeMap::from([(".", only.as_str())]),
+            _ => BTreeMap::new(),
+        }
     }
 
     /// Whether another library may import `path` directly.

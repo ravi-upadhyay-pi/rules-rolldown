@@ -28,6 +28,7 @@ pub const FORMS: [Form; 2] = [Form::Raw, Form::Prebundled];
 pub struct Project {
     pub directory: TempDir,
     pub libraries: Vec<Value>,
+    pub packages: Vec<Value>,
     pub bundle: Value,
     pub registry: Registry,
 }
@@ -38,6 +39,7 @@ impl Project {
         Project {
             directory: tempfile::tempdir().unwrap(),
             libraries: Vec::new(),
+            packages: Vec::new(),
             bundle: json!({"label": "//:bundle", "entries": {"app": {"library": "//app", "path": null}}}),
             registry: Registry::default(),
         }
@@ -64,10 +66,7 @@ impl Project {
             files.iter().map(|(path, code)| (format!("{directory}/{path}"), *code)).collect();
         self.write(&files.iter().map(|(path, code)| (path.as_str(), *code)).collect::<Vec<_>>());
         let name = &key[..key.rfind('@').unwrap()];
-        self.libraries.push(json!({
-            "id": key, "name": name, "package": directory, "deps": deps,
-            "platforms": ["browser", "node"],
-        }));
+        self.packages.push(json!({"id": key, "name": name, "directory": directory, "deps": deps}));
         self
     }
 
@@ -88,7 +87,7 @@ impl Project {
         let mut libraries = self.libraries.clone();
         for (index, library) in libraries.iter_mut().enumerate() {
             library.as_object_mut().unwrap().remove("keep_deps");
-            if matches!(form, Form::Prebundled) && library.get("package").is_none() {
+            if matches!(form, Form::Prebundled) {
                 let out = format!("out/{index}");
                 let spec: Library = serde_json::from_value(library.clone())?;
                 let compiled = compile_library(self.root(), &spec, mode, &self.registry)?;
@@ -96,7 +95,8 @@ impl Project {
                 library["compiled"] = json!(out);
             }
         }
-        let fields = json!({"libraries": libraries, "mode": mode.node_env()});
+        let fields =
+            json!({"libraries": libraries, "packages": self.packages, "mode": mode.node_env()});
         let bundle = serde_json::from_value(merge(self.bundle.clone(), fields))?;
         link(self.root(), &bundle, &self.registry)
     }
@@ -116,9 +116,12 @@ impl Project {
         let library = self.libraries.iter().find(|library| library["id"] == id).unwrap();
         let direct: Vec<_> =
             library["deps"].as_object().into_iter().flat_map(|deps| deps.values()).collect();
-        let deps: Vec<_> =
-            self.libraries.iter().filter(|library| direct.contains(&&library["id"])).collect();
-        let spec = serde_json::from_value(json!({"library": library, "deps": deps}))?;
+        let deps = |specs: &[Value]| -> Vec<Value> {
+            specs.iter().filter(|spec| direct.contains(&&spec["id"])).cloned().collect()
+        };
+        let spec = serde_json::from_value(json!({
+            "library": library, "libraries": deps(&self.libraries), "packages": deps(&self.packages),
+        }))?;
         check(self.root(), spec, &self.registry)
     }
 

@@ -122,15 +122,29 @@ def library_spec(
         "keep_deps": keep_deps,
     }
 
-def npm_spec(id, name, package, deps, exports = {}):
-    """Describes an npm package directory to the runner. `deps` maps import name to id."""
+def npm_spec(id, name, directory, deps, exports = {}):
+    """Describes an npm package to the runner.
+
+    Args:
+      id: Target label.
+      name: Import name.
+      directory: Directory containing `package.json`.
+      deps: Import name to id.
+      exports: Subpath to file in `directory`, taking precedence over `package.json`.
+    """
     return {
         "id": id,
         "name": name,
-        "package": package,
+        "directory": directory,
         "deps": deps,
-        "exports": exports or None,
-        "platforms": PLATFORMS,
+        "exports": exports,
+    }
+
+def _by_kind(specs):
+    """Separates library specs from npm package specs, as the runner reads them."""
+    return {
+        "libraries": [spec for spec in specs if "directory" not in spec],
+        "packages": [spec for spec in specs if "directory" in spec],
     }
 
 def dep_ids(owner, deps):
@@ -150,14 +164,18 @@ def compile_spec(spec):
 
 def surface(spec):
     """What dependents need to check their imports: names and exports, but no file locations."""
+    if "directory" in spec:
+        return npm_spec(id = spec["id"], name = spec["name"], directory = "", deps = {})
     return {
         "id": spec["id"],
         "name": spec["name"],
-        "srcs": {path: "" for path in spec.get("srcs", {})},
+        "srcs": {path: "" for path in spec["srcs"]},
         "exports": spec["exports"],
-        "platforms": spec["platforms"],
-        "package": spec.get("package"),
     }
+
+def check_spec(library, deps):
+    """Describes an import check of the spec `library` against its deps' `surface`s."""
+    return {"library": library} | _by_kind(deps)
 
 def typecheck_spec(library, libraries, types, options):
     """Describes a type check to the runner.
@@ -170,10 +188,9 @@ def typecheck_spec(library, libraries, types, options):
     """
     return {
         "library": library,
-        "libraries": libraries,
         "types": dep_ids(library, types),
         "options": options,
-    }
+    } | _by_kind(libraries)
 
 def bundle_spec(
         label,
@@ -197,7 +214,7 @@ def bundle_spec(
     Args:
       label: Target label, for messages.
       entries: Output name to `struct(library, path)`; a `path` of `None` means the `.` export.
-      libraries: Specs of every library in the link, dependencies first.
+      libraries: Specs of every library and package in the link, dependencies first.
       platform: `browser` or `node`.
       mode: `development` or `production`.
       format: Module format of the output.
@@ -223,7 +240,6 @@ def bundle_spec(
             name: {"library": entry.library, "path": entry.path}
             for name, entry in entries.items()
         },
-        "libraries": libraries,
         "platform": platform,
         "mode": mode,
         "format": format,
@@ -237,7 +253,7 @@ def bundle_spec(
         "static_files": static_files,
         "associates": associates,
         "allow_node_builtins": allow_node_builtins,
-    }
+    } | _by_kind(libraries)
 
 def test_platform(owner, env, screenshot):
     """Validates a test's environment and returns the platform it links for."""

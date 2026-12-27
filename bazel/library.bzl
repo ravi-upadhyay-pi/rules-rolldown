@@ -7,6 +7,7 @@ load(
     "MODES",
     "PLATFORMS",
     "bind_plugin_inputs",
+    "check_spec",
     "compile_spec",
     "library_spec",
     "logical_path",
@@ -112,7 +113,7 @@ def _rolldown_lib_impl(ctx):
 def _check(ctx, spec, deps, own_files):
     """Checks imports against the deps' names and exports; their files are not inputs."""
     spec_file = ctx.actions.declare_file(ctx.label.name + ".check.json")
-    check = {"library": spec, "deps": [json.decode(dep.surface) for dep in deps]}
+    check = check_spec(spec, [json.decode(dep.surface) for dep in deps])
     ctx.actions.write(spec_file, json.encode(check))
     result = ctx.actions.declare_file(ctx.label.name + ".checked.json")
     ctx.actions.run(

@@ -1,8 +1,15 @@
-//! Resolves imports between the libraries of one link, using only declared metadata.
+//! Resolves imports between libraries and npm packages, using only declared metadata.
 
-use crate::manifest::{Library, is_declaration};
+use crate::manifest::{Library, NpmPackage};
 use anyhow::{Result, bail, ensure};
 use std::collections::{HashMap, HashSet};
+
+/// Position in [`Graph::libraries`] or [`Graph::packages`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Node {
+    Library(usize),
+    Package(usize),
+}
 
 /// Where an import leads.
 #[derive(Debug, Eq, PartialEq)]
@@ -12,25 +19,18 @@ pub enum Target {
         path: String,
     },
     /// A subpath (`.` or `./client`) of an npm package; files are chosen by its `package.json`.
-    Npm {
-        library: usize,
+    Package {
+        package: usize,
         subpath: String,
     },
 }
 
-impl Target {
-    pub fn library(&self) -> usize {
-        match self {
-            Target::File { library, .. } | Target::Npm { library, .. } => *library,
-        }
-    }
-}
-
-/// Libraries indexed by id and by owned file.
+/// Libraries and packages indexed by id, and libraries by owned file.
 #[derive(Debug)]
 pub struct Graph {
     pub libraries: Vec<Library>,
-    by_id: HashMap<String, usize>,
+    pub packages: Vec<NpmPackage>,
+    by_id: HashMap<String, Node>,
     owners: HashMap<String, usize>,
     /// Libraries whose private files are importable, for white-box tests.
     associates: HashSet<String>,
@@ -39,16 +39,25 @@ pub struct Graph {
 const EXTENSIONS: [&str; 9] = ["", ".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 
 impl Graph {
-    /// Fails when a library appears twice or two libraries own the same file.
-    pub fn new(libraries: Vec<Library>, associates: &[String]) -> Result<Graph> {
+    /// Fails when an id appears twice or two libraries own the same file.
+    pub fn new(
+        libraries: Vec<Library>,
+        packages: Vec<NpmPackage>,
+        associates: &[String],
+    ) -> Result<Graph> {
+        let library_ids = libraries.iter().enumerate();
+        let library_ids = library_ids.map(|(index, library)| (&library.id, Node::Library(index)));
+        let package_ids = packages.iter().enumerate();
+        let package_ids = package_ids.map(|(index, package)| (&package.id, Node::Package(index)));
         let mut by_id = HashMap::new();
+        for (id, node) in library_ids.chain(package_ids) {
+            ensure!(
+                by_id.insert(id.clone(), node).is_none(),
+                "{id} is linked twice; each library may appear in only one form"
+            );
+        }
         let mut owners: HashMap<String, usize> = HashMap::new();
         for (index, library) in libraries.iter().enumerate() {
-            ensure!(
-                by_id.insert(library.id.clone(), index).is_none(),
-                "{} is linked twice; each library may appear in only one form",
-                library.id
-            );
             for path in library.srcs.keys() {
                 if let Some(other) = owners.insert(path.clone(), index) {
                     let other = &libraries[other].id;
@@ -57,10 +66,10 @@ impl Graph {
             }
         }
         let associates = associates.iter().cloned().collect();
-        Ok(Graph { libraries, by_id, owners, associates })
+        Ok(Graph { libraries, packages, by_id, owners, associates })
     }
 
-    pub fn library(&self, id: &str) -> Option<usize> {
+    pub fn node(&self, id: &str) -> Option<Node> {
         self.by_id.get(id).copied()
     }
 
@@ -68,45 +77,45 @@ impl Graph {
         self.owners.get(path).copied()
     }
 
-    /// Resolves an import made by a first-party file; `None` when nothing declared provides it.
+    /// Id of the library or package that `target` belongs to.
+    pub fn target_id(&self, target: &Target) -> &str {
+        match target {
+            Target::File { library, .. } => &self.libraries[*library].id,
+            Target::Package { package, .. } => &self.packages[*package].id,
+        }
+    }
+
+    /// Resolves an import made by a library's file; `None` when nothing declared provides it.
     pub fn resolve(&self, importer: usize, path: &str, specifier: &str) -> Result<Option<Target>> {
-        let library = &self.libraries[importer];
         if is_relative(specifier) {
             return self.resolve_relative(importer, path, specifier);
         }
-        let (name, subpath) = split_specifier(specifier);
-        if name == library.name {
-            return self.resolve_export(importer, &subpath, specifier).map(Some);
-        }
-        self.resolve_dependency(library, specifier)
+        self.resolve_name(Node::Library(importer), specifier)
     }
 
-    /// Resolves a bare import through the importer's own deps or npm self-reference.
-    pub fn resolve_dependency(&self, library: &Library, specifier: &str) -> Result<Option<Target>> {
-        let (name, subpath) = split_specifier(specifier);
-        let target = library.deps.get(name).and_then(|id| self.library(id)).or_else(|| {
-            (library.package.is_some() && library.name == name)
-                .then(|| self.library(&library.id))
-                .flatten()
-        });
-        let Some(target) = target else {
-            return Ok(None);
+    /// Resolves an import by name, which is one of the importer's deps or the importer itself.
+    pub fn resolve_name(&self, importer: Node, specifier: &str) -> Result<Option<Target>> {
+        let (own_name, deps) = match importer {
+            Node::Library(library) => {
+                (&self.libraries[library].name, &self.libraries[library].deps)
+            }
+            Node::Package(package) => (&self.packages[package].name, &self.packages[package].deps),
         };
-        if self.libraries[target].package.is_some() {
-            return Ok(Some(Target::Npm { library: target, subpath }));
-        }
-        self.resolve_export(target, &subpath, specifier).map(Some)
+        let (name, subpath) = split_specifier(specifier);
+        let itself = (name == own_name).then_some(importer);
+        let target = deps.get(name).and_then(|id| self.node(id)).or(itself);
+        target.map(|target| self.resolve_export(target, subpath, specifier)).transpose()
     }
 
-    /// The module behind a library's public `subpath`.
-    pub fn resolve_export(&self, target: usize, subpath: &str, specifier: &str) -> Result<Target> {
+    /// What `target` provides as its public `subpath`.
+    pub fn resolve_export(&self, target: Node, subpath: String, specifier: &str) -> Result<Target> {
+        let target = match target {
+            Node::Package(package) => return Ok(Target::Package { package, subpath }),
+            Node::Library(library) => library,
+        };
         let library = &self.libraries[target];
-        let path = match &library.exports {
-            Some(exports) => exports.get(subpath).cloned(),
-            None => single_module(library).filter(|_| subpath == "."),
-        };
-        match path {
-            Some(path) => Ok(Target::File { library: target, path }),
+        match library.public_modules().get(subpath.as_str()) {
+            Some(path) => Ok(Target::File { library: target, path: path.to_string() }),
             None => bail!("`{specifier}`: {} does not export `{subpath}`", library.id),
         }
     }
@@ -157,12 +166,6 @@ fn split_specifier(specifier: &str) -> (&str, String) {
     let subpath = specifier[end..].trim_matches('/');
     let subpath = if subpath.is_empty() { ".".into() } else { format!("./{subpath}") };
     (&specifier[..end], subpath)
-}
-
-fn single_module(library: &Library) -> Option<String> {
-    let mut modules = library.srcs.keys().filter(|path| !is_declaration(path));
-    let module = modules.next()?;
-    modules.next().is_none().then(|| module.clone())
 }
 
 /// Joins `specifier` onto the directory of `path`, lexically.

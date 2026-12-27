@@ -7,10 +7,12 @@
 
 use crate::compile::{Compiled, CompiledModule, Content, compile_code, load_or_compile};
 use crate::css::{self, CssHost};
-use crate::manifest::{Bundle, Format, Library, Loader, Mode, Platform, write_file};
+use crate::manifest::{
+    Bundle, Entry, Format, Library, Loader, Mode, Platform, TsConfig, write_file,
+};
 use crate::npm::{NpmModule, NpmResolver, NpmTarget};
 use crate::plugin::{Collected, Module, Registry};
-use crate::resolve::{Graph, Target};
+use crate::resolve::{Graph, Node, Target};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use arcstr::ArcStr;
 use base64::Engine;
@@ -19,7 +21,7 @@ use nodejs_built_in_modules::is_nodejs_builtin_module;
 use rayon::prelude::*;
 use rolldown::{
     Bundler, BundlerOptions, BundlerTransformOptions, CodeSplittingMode, Either, InputItem,
-    OutputFormat, RawMinifyOptions, ResolveOptions, SourceMapType, TsConfig,
+    OutputFormat, RawMinifyOptions, ResolveOptions, SourceMapType,
 };
 use rolldown_common::side_effects::HookSideEffects;
 use rolldown_common::{
@@ -147,7 +149,7 @@ fn options(root: &Path, bundle: &Bundle, input: Vec<InputItem>) -> BundlerOption
         define: Some(define.into_iter().chain(bundle.define.clone()).collect()),
         minify: Some(RawMinifyOptions::Bool(bundle.minify)),
         sourcemap: bundle.sourcemap.then_some(SourceMapType::File),
-        tsconfig: Some(TsConfig::Auto(false)),
+        tsconfig: Some(rolldown::TsConfig::Auto(false)),
         transform: Some(BundlerTransformOptions {
             target: (!bundle.target.is_empty()).then(|| Either::Left(bundle.target.clone())),
             ..Default::default()
@@ -176,17 +178,22 @@ fn collect(host: &Host) -> BTreeMap<String, Collected> {
     merged
 }
 
-/// A module's owner and its key in [`Compiled::modules`].
-type Owned<'a> = (usize, &'a str);
+/// What a module id belongs to.
+enum Owner<'a> {
+    /// A library and the module's key in [`Compiled::modules`].
+    Library(usize, &'a str),
+    /// An npm package. Its module ids are paths on disk.
+    Package(usize),
+}
 
-/// The Rolldown plugin that resolves and loads every library module.
+/// The Rolldown plugin that resolves and loads every module of the graph.
 #[derive(Debug)]
 struct Host {
     root: PathBuf,
     graph: Graph,
-    /// Same order as `graph.libraries`; empty for npm packages.
+    /// Same order as `graph.libraries`.
     compiled: Vec<Compiled>,
-    /// npm package directory to library.
+    /// npm package directory to its position in `graph.packages`.
     packages: HashMap<PathBuf, usize>,
     npm: NpmResolver,
     platform: Platform,
@@ -199,7 +206,8 @@ struct Host {
 
 impl Host {
     fn new(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Host> {
-        let graph = Graph::new(bundle.libraries.clone(), &bundle.associates)?;
+        let graph =
+            Graph::new(bundle.libraries.clone(), bundle.packages.clone(), &bundle.associates)?;
         for library in &graph.libraries {
             ensure!(
                 library.platforms.contains(&bundle.platform),
@@ -209,15 +217,11 @@ impl Host {
                 bundle.label
             );
         }
-        let compile = |library: &Library| match library.package {
-            Some(_) => Ok(Compiled::default()),
-            None => load_or_compile(root, library, bundle.mode, registry),
-        };
+        let compile = |library| load_or_compile(root, library, bundle.mode, registry);
         let compiled = graph.libraries.par_iter().map(compile).collect::<Result<_>>()?;
-        let packages = graph.libraries.iter().enumerate();
-        let packages = packages
-            .filter_map(|(index, library)| Some((root.join(library.package.as_ref()?), index)))
-            .collect();
+        let packages = graph.packages.iter().enumerate();
+        let packages =
+            packages.map(|(index, package)| (root.join(&package.directory), index)).collect();
         Ok(Host {
             root: root.to_path_buf(),
             graph,
@@ -233,12 +237,14 @@ impl Host {
     }
 
     fn entries(&self, bundle: &Bundle) -> Result<Vec<InputItem>> {
-        let entry = |(name, entry): (&String, &crate::manifest::Entry)| {
-            let library = self.graph.library(&entry.library);
-            let library = library.with_context(|| format!("unknown entry {}", entry.library))?;
-            let target = match &entry.path {
-                Some(path) => Target::File { library, path: path.clone() },
-                None => self.graph.resolve_export(library, ".", &entry.library)?,
+        let entry = |(name, entry): (&String, &Entry)| {
+            let node = self.graph.node(&entry.library);
+            let node = node.with_context(|| format!("unknown entry {}", entry.library))?;
+            let target = match (node, &entry.path) {
+                (Node::Library(library), Some(path)) => {
+                    Target::File { library, path: path.clone() }
+                }
+                _ => self.graph.resolve_export(node, ".".into(), &entry.library)?,
             };
             let import = self.locate(target, false)?.context("entry not found")?.id;
             Ok(InputItem { name: Some(name.clone()), import: import.to_string() })
@@ -250,17 +256,20 @@ impl Host {
         self.root.join(path).to_string_lossy().into_owned()
     }
 
-    fn owner<'a>(&'a self, id: &'a str) -> Option<Owned<'a>> {
+    fn owner<'a>(&self, id: &'a str) -> Option<Owner<'a>> {
         if let Some(rest) = id.strip_prefix(VIRTUAL) {
             let (library, name) = rest.split_once('|')?;
-            return Some((self.graph.library(library)?, name));
+            return match self.graph.node(library)? {
+                Node::Library(library) => Some(Owner::Library(library, name)),
+                Node::Package(_) => None,
+            };
         }
         let path = Path::new(id);
-        if let Some(library) = path.ancestors().find_map(|parent| self.packages.get(parent)) {
-            return Some((*library, id));
+        if let Some(package) = path.ancestors().find_map(|parent| self.packages.get(parent)) {
+            return Some(Owner::Package(*package));
         }
         let path = path.strip_prefix(&self.root).ok()?.to_str()?;
-        Some((self.graph.owner(path)?, path))
+        Some(Owner::Library(self.graph.owner(path)?, path))
     }
 
     fn resolve(
@@ -269,14 +278,26 @@ impl Host {
         specifier: &str,
         kind: ImportKind,
     ) -> Result<Option<HookResolveIdOutput>> {
-        let Some((importer, path)) = self.owner(id) else {
-            return Ok(None);
-        };
-        let library = &self.graph.libraries[importer];
         let is_require = kind == ImportKind::Require;
-        if library.package.is_some() {
-            return self.resolve_npm_import(library, id, specifier, is_require);
+        match self.owner(id) {
+            None => Ok(None),
+            Some(Owner::Library(importer, path)) => {
+                self.resolve_library_import(importer, path, specifier, is_require)
+            }
+            Some(Owner::Package(importer)) => {
+                self.resolve_package_import(importer, id, specifier, is_require)
+            }
         }
+    }
+
+    fn resolve_library_import(
+        &self,
+        importer: usize,
+        path: &str,
+        specifier: &str,
+        is_require: bool,
+    ) -> Result<Option<HookResolveIdOutput>> {
+        let library = &self.graph.libraries[importer];
         if let Some(name) = self.compiled[importer].virtual_imports.get(specifier) {
             let id = format!("{VIRTUAL}{}|{name}", library.id);
             return Ok(Some(HookResolveIdOutput::from_id(id)));
@@ -303,10 +324,11 @@ impl Host {
         resolved.with_context(|| unresolved(library, path, specifier)).map(Some)
     }
 
-    /// `None` leaves the import unresolved, which Rolldown allows inside `try { require() }`.
-    fn resolve_npm_import(
+    /// Tries the package's own files before its deps. `None` leaves the import unresolved, which
+    /// Rolldown allows inside `try { require() }`.
+    fn resolve_package_import(
         &self,
-        library: &Library,
+        importer: usize,
         id: &str,
         specifier: &str,
         is_require: bool,
@@ -318,12 +340,13 @@ impl Host {
         if let Some(target) = self.npm.resolve_from(directory, specifier, is_require)? {
             return Ok(Some(npm_output(target)));
         }
-        match self.graph.resolve_dependency(library, specifier)? {
+        match self.graph.resolve_name(Node::Package(importer), specifier)? {
             Some(target) => self.locate(target, is_require),
             None => Ok(None),
         }
     }
 
+    /// Picks the file behind `target`.
     fn locate(&self, target: Target, is_require: bool) -> Result<Option<HookResolveIdOutput>> {
         match target {
             Target::File { library, path } => {
@@ -338,17 +361,9 @@ impl Host {
                     ..HookResolveIdOutput::from_id(self.id(&path))
                 }))
             }
-            Target::Npm { library, subpath } => {
-                let library = &self.graph.libraries[library];
-                let package = self.root.join(library.package.as_ref().context("not a package")?);
-                if let Some(path) =
-                    library.exports.as_ref().and_then(|exports| exports.get(&subpath))
-                {
-                    let target =
-                        self.npm.resolve_from(&package, &format!("./{path}"), is_require)?;
-                    return Ok(target.map(npm_output));
-                }
-                let target = self.npm.resolve_package(&package, &subpath, is_require)?;
+            Target::Package { package, subpath } => {
+                let package = &self.graph.packages[package];
+                let target = self.npm.resolve_package(&self.root, package, &subpath, is_require)?;
                 Ok(target.map(npm_output))
             }
         }
@@ -356,41 +371,25 @@ impl Host {
 
     /// Reads a module as compiled code, compiling npm TypeScript on the way.
     fn module(&self, id: &str) -> Result<Option<Cow<'_, CompiledModule>>> {
-        let Some((library, path)) = self.owner(id) else {
-            return Ok(None);
-        };
-        let owner = &self.graph.libraries[library];
-        if owner.package.is_none() {
-            let module = self.compiled[library].modules.get(path);
-            return Ok(Some(Cow::Borrowed(module.with_context(|| format!("no module {id}"))?)));
-        }
-        self.loaded_packages.lock().unwrap_or_else(PoisonError::into_inner).insert(library);
-        let loader = owner.loader(path);
-        let content = match loader {
-            Loader::Url | Loader::DataUrl => Content::File(PathBuf::from(path)),
-            _ => {
-                let code = fs::read(path).with_context(|| format!("reading {path}"))?;
-                let code = String::from_utf8_lossy(&code).into_owned();
-                match loader {
-                    Loader::Code => {
-                        let module = Module { path: path.to_string(), code };
-                        let (code, map) = compile_code(owner, self.mode, &module)?;
-                        Content::Text(code, map)
-                    }
-                    _ => Content::Text(code, None),
-                }
+        match self.owner(id) {
+            None => Ok(None),
+            Some(Owner::Library(library, path)) => {
+                let module = self.compiled[library].modules.get(path);
+                Ok(Some(Cow::Borrowed(module.with_context(|| format!("no module {id}"))?)))
             }
-        };
-        Ok(Some(Cow::Owned(CompiledModule { loader, content })))
+            Some(Owner::Package(package)) => {
+                self.loaded_packages.lock().unwrap_or_else(PoisonError::into_inner).insert(package);
+                Ok(Some(Cow::Owned(read_package_module(id, self.mode)?)))
+            }
+        }
     }
 
     /// Fails if a package that others expect to share, such as `react`, was loaded twice.
     fn check_peers(&self) -> Result<()> {
         let loaded = self.loaded_packages.lock().unwrap_or_else(PoisonError::into_inner);
-        let packages: Vec<_> = loaded.iter().map(|index| &self.graph.libraries[*index]).collect();
+        let packages: Vec<_> = loaded.iter().map(|index| &self.graph.packages[*index]).collect();
         for package in &packages {
-            let directory = self.root.join(package.package.as_ref().context("not a package")?);
-            for peer in NpmResolver::peers(&directory)? {
+            for peer in NpmResolver::peers(&self.root, package)? {
                 let copies = packages.iter().filter(|package| package.name == peer);
                 let copies: Vec<_> = copies.map(|package| package.id.as_str()).collect();
                 ensure!(
@@ -446,6 +445,23 @@ impl Host {
         }
         Ok(code)
     }
+}
+
+fn read_package_module(path: &str, mode: Mode) -> Result<CompiledModule> {
+    let loader = Loader::for_path(path);
+    if loader == Loader::Url {
+        return Ok(CompiledModule { loader, content: Content::File(PathBuf::from(path)) });
+    }
+    let code = fs::read(path).with_context(|| format!("reading {path}"))?;
+    let code = String::from_utf8_lossy(&code).into_owned();
+    let (code, map) = match loader {
+        Loader::Code => {
+            let module = Module { path: path.to_string(), code };
+            compile_code(&TsConfig::default(), &BTreeMap::new(), mode, &module)?
+        }
+        _ => (code, None),
+    };
+    Ok(CompiledModule { loader, content: Content::Text(code, map) })
 }
 
 fn unresolved(library: &Library, path: &str, specifier: &str) -> String {

@@ -7,6 +7,7 @@ load(
     "MODES",
     "PLATFORMS",
     "bind_plugin_inputs",
+    "check_spec",
     "compile_spec",
     "library_spec",
     "lower_plugins",
@@ -98,7 +99,7 @@ def _rolldown_lib_impl(ctx):
 
 def _check(ctx, spec):
     """Checks imports against the deps' names and exports; their files are not inputs."""
-    check = {"library": spec, "deps": [dep[RolldownInfo].surface for dep in ctx.attrs.deps]}
+    check = check_spec(spec, [dep[RolldownInfo].surface for dep in ctx.attrs.deps])
     result = ctx.actions.declare_output("checked.json")
     ctx.actions.run(
         cmd_args(

@@ -4,7 +4,9 @@
 //! raw libraries, which keep it in memory during the link. Imports are never rewritten or
 //! followed, so both forms produce the same modules and upstream files are not needed.
 
-use crate::manifest::{Library, Loader, Mode, extension, is_declaration, read_json, write_file};
+use crate::manifest::{
+    Library, Loader, Mode, TsConfig, extension, is_declaration, read_json, write_file,
+};
 use crate::plugin::{Collected, LibraryPlugin, Module, Registry};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use fast_glob::glob_match;
@@ -229,7 +231,7 @@ fn compile_text(
     }
     let content = match loader {
         Loader::Code => {
-            let (code, map) = compile_code(library, mode, &module)?;
+            let (code, map) = compile_code(&library.tsconfig, &library.define, mode, &module)?;
             Content::Text(code, map)
         }
         _ => Content::Text(module.code, None),
@@ -289,14 +291,15 @@ fn claim<'a>(plugins: &'a NamedPlugins, specifier: &str) -> Result<Option<Claim<
     Ok(None)
 }
 
-/// Strips types, lowers JSX, and applies the library's `define`. Plain JavaScript is unchanged.
+/// Strips types, lowers JSX, and applies `define`. Plain JavaScript is otherwise unchanged.
 pub fn compile_code(
-    library: &Library,
+    tsconfig: &TsConfig,
+    define: &BTreeMap<String, String>,
     mode: Mode,
     module: &Module,
 ) -> Result<(String, Option<Box<SourceMap>>)> {
     let plain = matches!(extension(&module.path), "js" | "mjs" | "cjs");
-    if plain && library.define.is_empty() {
+    if plain && define.is_empty() {
         return Ok((module.code.clone(), None));
     }
     let allocator = Allocator::default();
@@ -308,13 +311,13 @@ pub fn compile_code(
         .build(&program)
         .semantic
         .into_scoping();
-    let transformed = Transformer::new(&allocator, path, &transform_options(library, mode))
+    let transformed = Transformer::new(&allocator, path, &transform_options(tsconfig, mode))
         .build_with_scoping(scoping, &mut program);
     if transformed.diagnostics.iter().next().is_some() {
         bail!(render(transformed.diagnostics, &module.code));
     }
-    if !library.define.is_empty() {
-        let defines: Vec<_> = library.define.iter().collect();
+    if !define.is_empty() {
+        let defines: Vec<_> = define.iter().collect();
         let config = ReplaceGlobalDefinesConfig::new(&defines)
             .map_err(|errors| anyhow!("invalid `define`: {}", join(errors)))?;
         let scoping = SemanticBuilder::new().build(&program).semantic.into_scoping();
@@ -326,9 +329,8 @@ pub fn compile_code(
     Ok((output.code, output.map.map(|map| Box::new(map.into_owned()))))
 }
 
-fn transform_options(library: &Library, mode: Mode) -> TransformOptions {
+fn transform_options(tsconfig: &TsConfig, mode: Mode) -> TransformOptions {
     let mut options = TransformOptions::default();
-    let tsconfig = &library.tsconfig;
     options.jsx.development = mode == Mode::Development;
     options.jsx.import_source = tsconfig.jsx_import_source.clone();
     if tsconfig.jsx_factory.is_some() {
