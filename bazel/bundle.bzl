@@ -46,12 +46,16 @@ def run_bundle(ctx, spec, files):
     )
     return out
 
-def _spec(ctx, raw):
-    link = link_inputs(merge_infos(ctx.attr.entries.values()), ctx.attr.mode, raw)
-    static_files = {
+def static_file_map(ctx):
+    """Output path to `File` for the `static_files` attribute."""
+    return {
         path: target.files.to_list()[0]
         for path, target in ctx.attr.static_files.items()
     }
+
+def _spec(ctx, raw):
+    link = link_inputs(merge_infos(ctx.attr.entries.values()), ctx.attr.mode, raw)
+    static_files = static_file_map(ctx)
     spec = bundle_spec(
         label = label_id(ctx.label),
         entries = {

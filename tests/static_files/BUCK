@@ -1,0 +1,32 @@
+load("//:defs.bzl", "rolldown_test")
+
+rolldown_test(
+    name = "node_test",
+    srcs = ["node.test.ts"],
+    env = "node",
+    static_files = {
+        "add.wasm": "add.wasm",
+        "img/pixel.webp": "img/pixel.webp",
+    },
+)
+
+rolldown_test(
+    name = "happy_dom_test",
+    srcs = ["node.test.ts"],
+    env = "happy-dom",
+    static_files = {
+        "add.wasm": "add.wasm",
+        "img/pixel.webp": "img/pixel.webp",
+    },
+)
+
+# Needs an installed browser.
+rolldown_test(
+    name = "browser_test",
+    srcs = ["browser.test.ts"],
+    env = "browser",
+    static_files = {
+        "add.wasm": "add.wasm",
+        "img/pixel.webp": "img/pixel.webp",
+    },
+)

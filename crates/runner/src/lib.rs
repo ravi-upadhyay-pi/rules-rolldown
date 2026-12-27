@@ -57,6 +57,9 @@ enum Command {
     Dev {
         #[arg(long)]
         spec: PathBuf,
+        /// Address to listen on; `0.0.0.0` accepts connections from other machines.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
         #[arg(long, default_value_t = 4173, overrides_with = "port")]
         port: u16,
     },
@@ -108,7 +111,9 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
             let outputs = link::link(&root, &bundle, registry)?;
             link::write(&root, &bundle, &outputs, &out)
         }
-        Command::Dev { spec, port } => dev::dev(&root, &read_json(&spec)?, registry, port),
+        Command::Dev { spec, host, port } => {
+            dev::dev(&root, &read_json(&spec)?, registry, &host, port)
+        }
         Command::Test(args) => test_runner::test(&args),
         Command::NpmUnpack { tarball, integrity, out } => {
             tarball::unpack(&tarball, &integrity, &out)

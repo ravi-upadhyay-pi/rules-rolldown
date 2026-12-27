@@ -36,5 +36,6 @@ filegroup(
         "npm",
         "parity",
         "plugins",
+        "static_files",
     ]
 ]
