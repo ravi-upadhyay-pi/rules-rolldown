@@ -18,6 +18,8 @@ npm_packages(lock)
 rolldown_lib(
     name = "main",
     srcs = ["app/main.tsx"],
+    typecheck = True,
+    types = [":@types/react-dom"],
     deps = [
         ":ui",
         ":react",
@@ -33,6 +35,7 @@ rolldown_lib(
         "ui/button.tsx",
         "ui/counter.ts",
         "ui/icon.svg",
+        "ui/messages.d.ts",
         "ui/translate.ts",
     ],
     bundle_imports = ["virtual:messages"],
@@ -41,6 +44,8 @@ rolldown_lib(
     module_name = "@app/ui",
     plugins = [plugin("messages")],
     prebundle = True,
+    typecheck = True,
+    types = [":@types/react"],
     deps = [
         ":greeting",
         ":react",
