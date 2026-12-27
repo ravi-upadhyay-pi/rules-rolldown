@@ -7,10 +7,11 @@ use rules_rolldown::dev::dev;
 use rules_rolldown::link::write;
 use rules_rolldown::manifest::{Bundle, Mode};
 use rules_rolldown::plugin::Registry;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::symlink;
 use std::thread;
 use std::time::Duration;
 
@@ -32,18 +33,23 @@ fn game() -> Project {
     project
 }
 
-fn manifest(project: &Project) -> Bundle {
+fn spec(project: &Project) -> Value {
     let mut bundle = project.bundle.clone();
     bundle["libraries"] = json!(project.libraries);
-    serde_json::from_value(bundle).unwrap()
+    bundle
+}
+
+fn manifest(project: &Project) -> Bundle {
+    serde_json::from_value(spec(project)).unwrap()
 }
 
 /// Starts the dev server and returns its port. It runs until the test process exits.
 fn start(project: &Project) -> u16 {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let root = project.root().to_path_buf();
-    let bundle = manifest(project);
-    thread::spawn(move || dev(&root, &bundle, &Registry::default(), "127.0.0.1", port).unwrap());
+    let spec_file = root.join("dev.json");
+    fs::write(&spec_file, spec(project).to_string()).unwrap();
+    thread::spawn(move || dev(&root, &spec_file, &Registry::default(), "127.0.0.1", port).unwrap());
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
         thread::sleep(Duration::from_millis(10));
     }
@@ -52,9 +58,13 @@ fn start(project: &Project) -> u16 {
 
 /// The response headers and body for `path`.
 fn get(port: u16, path: &str) -> (String, Vec<u8>) {
+    request(port, &format!("GET {path} HTTP/1.1"))
+}
+
+fn request(port: u16, request: &str) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    write!(stream, "GET {path} HTTP/1.1\r\n\r\n").unwrap();
+    write!(stream, "{request}\r\n\r\n").unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let end = response.windows(4).position(|window| window == b"\r\n\r\n").unwrap();
@@ -139,4 +149,77 @@ fn dev_answers_while_another_connection_is_idle() {
 
     // Assert: it is answered.
     assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+}
+
+#[test]
+fn dev_answers_range_requests() {
+    // Arrange: a recording to seek in, with a space in its name.
+    let project = game().bundle(json!({"static_files": {"my song.mp3": "app/song.mp3"}}));
+    project.write(&[("app/song.mp3", "0123456789")]);
+    let port = start(&project);
+    let get_range =
+        |range: &str| request(port, &format!("GET /my%20song.mp3 HTTP/1.1\r\nRange: {range}"));
+
+    // Act: ask for a middle part, the rest, the last bytes, and a part past the end.
+    let responses = ["bytes=2-4", "bytes=7-", "bytes=-2", "bytes=10-"].map(get_range);
+
+    // Assert: each part comes with its position in the file.
+    let [middle, rest, last, past] = &responses;
+    assert!(middle.0.starts_with("HTTP/1.1 206 ") && middle.0.contains("bytes 2-4/10"));
+    assert!(past.0.starts_with("HTTP/1.1 416 ") && past.0.contains("bytes */10"), "{}", past.0);
+    let bodies = [middle, rest, last, past].map(|(_, body)| String::from_utf8_lossy(body));
+    assert_eq!(bodies, ["234", "789", "89", ""]);
+}
+
+#[test]
+fn dev_answers_head_without_body() {
+    // Arrange: a running dev server.
+    let project = game();
+    let port = start(&project);
+
+    // Act: ask only for the headers of a file.
+    let (headers, body) = request(port, "HEAD /game.wasm HTTP/1.1");
+
+    // Assert: the size is there and the content is not.
+    assert!(headers.contains("Content-Length: 8\r\n"), "{headers}");
+    assert!(body.is_empty());
+}
+
+#[test]
+fn dev_follows_generated_file_that_moves() {
+    // Arrange: a running dev server whose spec is a symlink, as in Buck2's output directory.
+    let mut project = game();
+    let port = start(&project);
+    let before = get(port, "/game.wasm").1;
+    project.write(&[("rebuilt/game.wasm", "new")]);
+    project.bundle["static_files"]["game.wasm"] = json!("rebuilt/game.wasm");
+    project.write(&[("rebuilt/dev.json", &spec(&project).to_string())]);
+
+    // Act: point the spec at a build that wrote the binary somewhere else.
+    fs::remove_file(project.root().join("dev.json")).unwrap();
+    symlink(project.root().join("rebuilt/dev.json"), project.root().join("dev.json")).unwrap();
+    let after = get(port, "/game.wasm").1;
+
+    // Assert: the new binary is served.
+    assert_eq!((before, after), (WASM.to_vec(), b"new".to_vec()));
+}
+
+#[test]
+fn write_copies_static_directories() {
+    // Arrange: one directory for the top of the output and one below it.
+    let project = game().bundle(json!({"static_files": {".": "public", "sounds": "audio"}}));
+    project.write(&[
+        ("public/robots.txt", "all"),
+        ("public/img/a.txt", "a"),
+        ("audio/b/c.txt", "c"),
+    ]);
+    let outputs = project.link(Form::Raw, Mode::Production).unwrap();
+    let out = project.root().join("dist");
+
+    // Act: write the bundle.
+    write(project.root(), &manifest(&project), &outputs, &out).unwrap();
+
+    // Assert: both were copied with their structure.
+    let read = |path: &str| fs::read_to_string(out.join(path)).unwrap();
+    assert_eq!([read("robots.txt"), read("img/a.txt"), read("sounds/b/c.txt")], ["all", "a", "c"]);
 }

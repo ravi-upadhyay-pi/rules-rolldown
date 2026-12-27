@@ -87,9 +87,8 @@ pub(crate) fn files(
         .iter()
         .map(|output| (output.filename().to_string(), output.content_as_bytes().to_vec()))
         .collect();
-    for (path, file) in &bundle.static_files {
-        let content =
-            fs::read(root.join(file)).with_context(|| format!("reading {}", file.display()))?;
+    for (path, file) in static_files(root, bundle)? {
+        let content = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
         ensure!(
             files.insert(path.clone(), content).is_none(),
             "{}: static file {path} replaces an output",
@@ -97,6 +96,31 @@ pub(crate) fn files(
         );
     }
     Ok(files)
+}
+
+/// Output path to file on disk, with each static directory replaced by the files inside it.
+pub(crate) fn static_files(root: &Path, bundle: &Bundle) -> Result<Vec<(String, PathBuf)>> {
+    let mut found = Vec::new();
+    let mut pending: Vec<_> = bundle
+        .static_files
+        .iter()
+        .map(|(path, file)| (path.trim_start_matches("./").to_string(), root.join(file)))
+        .collect();
+    while let Some((path, file)) = pending.pop() {
+        if !file.is_dir() {
+            found.push((path, file));
+            continue;
+        }
+        // `.` puts the directory's files at the top of the output.
+        let prefix = if path == "." { String::new() } else { format!("{path}/") };
+        for entry in fs::read_dir(&file).with_context(|| format!("reading {}", file.display()))? {
+            let entry = entry?;
+            pending
+                .push((format!("{prefix}{}", entry.file_name().to_string_lossy()), entry.path()));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 fn options(root: &Path, bundle: &Bundle, input: Vec<InputItem>) -> BundlerOptions {

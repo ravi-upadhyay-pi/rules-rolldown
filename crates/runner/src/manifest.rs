@@ -83,7 +83,7 @@ pub struct Bundle {
     pub single_file: bool,
     /// Keeps the exact import order across chunks, at the cost of larger output.
     pub strict_execution_order: bool,
-    /// Output path to file on disk, copied unchanged.
+    /// Output path to a file or directory on disk, copied unchanged.
     pub static_files: BTreeMap<String, PathBuf>,
     /// Libraries whose private files the entries may import.
     pub associates: Vec<String>,

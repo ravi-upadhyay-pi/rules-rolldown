@@ -48,10 +48,18 @@ def run_bundle(ctx, spec, files):
 
 def static_file_map(ctx):
     """Output path to `File` for the `static_files` attribute."""
-    return {
-        path: target.files.to_list()[0]
-        for path, target in ctx.attr.static_files.items()
-    }
+    files = {}
+    for path, target in ctx.attr.static_files.items():
+        outputs = target.files.to_list()
+        if len(outputs) != 1:
+            fail("%s: `static_files[%r]` needs one file or directory, but %s has %d" % (
+                ctx.label,
+                path,
+                target.label,
+                len(outputs),
+            ))
+        files[path] = outputs[0]
+    return files
 
 def _spec(ctx, raw):
     link = link_inputs(merge_infos(ctx.attr.entries.values()), ctx.attr.mode, raw)
@@ -144,7 +152,8 @@ def rolldown_bundle(name, entry = None, entries = {}, plugins = [], **kwargs):
       plugins: `plugin(...)` uses that shape the output.
       **kwargs: `platform` (`browser` or `node`), `mode` (`production` or `development`), `format`
         (`esm`, `cjs`, `iife`), `target` (such as `es2020`), `define`, `minify`, `sourcemap`,
-        `single_file`, `strict_execution_order`, `static_files` (output path to file), `force_raw`
+        `single_file`, `strict_execution_order`, `static_files` (output path to file
+        or directory), `force_raw`
         (ignore precompiled libraries), `cli`, and common attributes.
     """
     _rolldown_bundle(

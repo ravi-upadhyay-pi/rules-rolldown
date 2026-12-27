@@ -111,9 +111,7 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
             let outputs = link::link(&root, &bundle, registry)?;
             link::write(&root, &bundle, &outputs, &out)
         }
-        Command::Dev { spec, host, port } => {
-            dev::dev(&root, &read_json(&spec)?, registry, &host, port)
-        }
+        Command::Dev { spec, host, port } => dev::dev(&root, &spec, registry, &host, port),
         Command::Test(args) => test_runner::test(&args),
         Command::NpmUnpack { tarball, integrity, out } => {
             tarball::unpack(&tarball, &integrity, &out)
