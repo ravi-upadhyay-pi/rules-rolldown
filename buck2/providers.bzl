@@ -25,7 +25,7 @@ NpmPackageInfo = provider(
 
 def label_id(label):
     """Formats a label without its configuration."""
-    return str(label.raw_target()).removeprefix("root")
+    return str(label.raw_target())
 
 def owned_path(ctx, artifact):
     """An artifact's logical path."""

@@ -1,9 +1,6 @@
+# Named like the cell in other projects, so generated files load the rules the same way here.
 [cells]
-root = .
-
-# The name that generated files use for these rules.
-[cell_aliases]
-rules_rolldown = root
+rules_rolldown = .
 
 [project]
 ignore = bazel-bin, bazel-out, bazel-rules-rolldown, bazel-testlogs, crates/target

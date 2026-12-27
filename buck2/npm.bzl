@@ -3,7 +3,7 @@
 load("//buck2:cli.bzl", "cli_attr")
 load("//buck2:library.bzl", "library_info")
 load("//buck2:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "label_id")
-load("//starlark:core.bzl", "dep_ids", "npm_spec")
+load("//starlark:core.bzl", "npm_spec", _dep_ids = "dep_ids")
 load("//starlark:npm.bzl", "npm_transitive")
 
 def _rolldown_npm_lib_impl(ctx):
@@ -18,7 +18,7 @@ def _rolldown_npm_lib_impl(ctx):
         id = id,
         name = ctx.attrs.package_name or ctx.label.name,
         package = package,
-        deps = dep_ids(id, [dep[RolldownInfo] for dep in ctx.attrs.deps]),
+        deps = _dep_ids(id, [dep[RolldownInfo] for dep in ctx.attrs.deps]),
         exports = ctx.attrs.exports,
     )
     return [DefaultInfo(default_output = package), library_info(ctx, spec, ctx.attrs.deps)]
@@ -56,7 +56,12 @@ def _npm_package_impl(ctx):
         category = "npm_unpack",
     )
     id = label_id(ctx.label)
-    spec = npm_spec(id, ctx.attrs.package_name, package, ctx.attrs.dep_ids)
+    cell = id.split("//")[0]
+    dep_ids = {
+        name: cell + dep if dep.startswith("//") else dep
+        for name, dep in ctx.attrs.dep_ids.items()
+    }
+    spec = npm_spec(id, ctx.attrs.package_name, package, dep_ids)
     return [
         DefaultInfo(default_output = package),
         NpmPackageInfo(
