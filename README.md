@@ -73,12 +73,39 @@ check reads only the library's own files.
 Without `exports`, dependents may import any file by relative path. With `exports`, only the listed
 files are public. `module_name` gives the library an import name, such as `@app/ui/badge`.
 
+### Type checking
+
+`typecheck = True` on a library makes building it fail on type errors:
+
+```starlark
+rolldown_lib(
+    name = "ui",
+    srcs = ["button.tsx"],
+    typecheck = True,
+    types = ["//npm/scopes/types/react"],
+    deps = ["//npm/react"],
+)
+```
+
+- The checker is [tsrs](https://github.com/oxc-project/tsrs), a Rust port of the TypeScript 7 checker.
+  The build downloads its prebuilt binary.
+- `types` lists packages that contain only declarations, such as `@types/react`. They are never
+  bundled.
+- Checks are strict. Pass a dict of `compilerOptions` to change that:
+  `typecheck = {"noUncheckedIndexedAccess": True}`.
+- Only errors in the library's own files are reported. Turn it on for each library you want checked.
+- Declare virtual modules, and other imports that plugins provide, in a `.d.ts` file in `srcs`.
+
+The check is a separate action. It reads the sources of dependencies, so it runs again when they
+change, but compiling and bundling stay cached as before.
+
 ### Static files
 
 `static_files = {"game.wasm": ":game", "img/logo.webp": "logo.webp"}` copies files into a bundle
 unchanged and serves them from `rolldown_dev`. A directory is copied with everything in it, and
-`static_files = {".": "public"}` puts its contents at the top of the output. An `index.html` there is the page itself. It loads
-entries by name, so give the bundle and dev targets the same one with `entries = {"app": ":main"}`.
+`static_files = {".": "public"}` puts its contents at the top of the output. An `index.html` there is
+the page itself. It loads entries by name, so give the bundle and dev targets the same one with
+`entries = {"app": ":main"}`.
 `plugin("html")` writes a page of its own, so use one or the other.
 
 The dev server picks up edits to sources and checked-in static files by itself. After changing what a
@@ -210,7 +237,7 @@ To migrate a repository step by step:
 
 ## Limits
 
-- Types are removed, not checked. Run the TypeScript compiler separately if you need that.
+- Types are checked only in libraries that set `typecheck`, not in `rolldown_test` sources.
 - Assets are imported (`import logo from "./logo.svg"`). `new URL("./logo.svg", import.meta.url)` is
   left as written, so its file is not copied.
 - With several entries or dynamic imports, shared chunks can run earlier than in the source order. Set
@@ -237,10 +264,11 @@ Building the runner needs `cargo` on the `PATH`, and tests need Node; set `[roll
 | `crates/runner/` | Compiling, checking, linking, serving, and testing |
 | `crates/npm/` | The `rolldown-npm` tool |
 | `crates/plugins/` | Built-in plugins |
+| `typecheck/` | The pinned type checker |
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml
 cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
-bazel test //...
+bazel test //...  # Also runs the type checking tests, which `cargo test` skips.
 buck2 build //examples/basic_app:app
 ```

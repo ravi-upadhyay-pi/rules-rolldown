@@ -5,8 +5,9 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256, Sha384, Sha512};
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use tar::Archive;
 
@@ -30,7 +31,11 @@ pub fn unpack(tarball: &Path, integrity: &str, out: &Path) -> Result<()> {
         );
         let mut content = Vec::new();
         entry.read_to_end(&mut content)?;
-        write_file(&out.join(path), content)?;
+        let file = out.join(path);
+        write_file(&file, content)?;
+        if entry.header().mode()? & 0o111 != 0 {
+            fs::set_permissions(&file, Permissions::from_mode(0o755))?;
+        }
     }
     ensure!(out.join("package.json").is_file(), "{} has no package.json", tarball.display());
     Ok(())

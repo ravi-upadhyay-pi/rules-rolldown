@@ -1,0 +1,16 @@
+load("//:defs.bzl", "npm_packages")
+load("//buck2:cli.bzl", "sources")
+load(":tarballs.json", tarballs = "value")
+
+npm_packages(tarballs)
+
+_CPU = "arm64" if host_info().arch.is_aarch64 else "x64"
+
+# The type checker, as a directory containing the `tsrs` executable for this machine.
+sources(
+    name = "tsrs",
+    srcs = [
+        ":darwin-%s_package" % _CPU if host_info().os.is_macos else ":linux-%s-musl_package" % _CPU,
+    ],
+    visibility = ["PUBLIC"],
+)
