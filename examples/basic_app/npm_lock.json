@@ -1,9 +1,36 @@
 {
   "direct": {
+    "@types/react": "@types/react@19.3.4",
+    "@types/react-dom": "@types/react-dom@19.3.0",
     "react": "react@19.3.1",
     "react-dom": "react-dom@19.3.1"
   },
   "packages": {
+    "@types/react-dom@19.3.0": {
+      "name": "@types/react-dom",
+      "version": "19.3.0",
+      "integrity": "sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==",
+      "url": "https://registry.npmjs.org/@types/react-dom/-/react-dom-19.3.0.tgz",
+      "deps": {
+        "@types/react": "@types/react@19.3.4"
+      }
+    },
+    "@types/react@19.3.4": {
+      "name": "@types/react",
+      "version": "19.3.4",
+      "integrity": "sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==",
+      "url": "https://registry.npmjs.org/@types/react/-/react-19.3.4.tgz",
+      "deps": {
+        "csstype": "csstype@3.2.4"
+      }
+    },
+    "csstype@3.2.4": {
+      "name": "csstype",
+      "version": "3.2.4",
+      "integrity": "sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==",
+      "url": "https://registry.npmjs.org/csstype/-/csstype-3.2.4.tgz",
+      "deps": {}
+    },
     "react-dom@19.3.1": {
       "name": "react-dom",
       "version": "19.3.1",
