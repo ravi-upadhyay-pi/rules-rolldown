@@ -150,6 +150,7 @@ def _rolldown_test_impl(ctx):
         mode = ctx.attrs.mode,
         plugins = bound_plugins(ctx),
         sourcemap = True,
+        static_files = ctx.attrs.static_files,
         associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates],
         allow_node_builtins = ctx.attrs.env != "browser",
     ))
@@ -178,6 +179,7 @@ _rolldown_test = rule(
         "associates": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
         "env": attrs.string(default = "happy-dom"),
         "screenshot": attrs.bool(default = False),
+        "static_files": attrs.dict(attrs.string(), attrs.source(), default = {}),
         "mode": attrs.string(default = "development"),
         "tsconfig": attrs.string(default = "{}"),
         "force_raw": attrs.bool(default = False),

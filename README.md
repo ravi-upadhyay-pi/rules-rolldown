@@ -73,6 +73,16 @@ check reads only the library's own files.
 Without `exports`, dependents may import any file by relative path. With `exports`, only the listed
 files are public. `module_name` gives the library an import name, such as `@app/ui/badge`.
 
+### Static files
+
+`static_files = {"game.wasm": ":game", "img/logo.webp": "logo.webp"}` copies files into a bundle
+unchanged and serves them from `rolldown_dev`. An `index.html` there is the page itself. It loads
+entries by name, so give the bundle and dev targets the same one with `entries = {"app": ":main"}`.
+`plugin("html")` writes a page of its own, so use one or the other.
+
+`rolldown_dev` listens on this machine only. To reach it from another one, run
+`bazel run //:dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
+
 ### Platform and mode
 
 The bundle decides `platform` (`browser` or `node`), `mode` (`production` or `development`),
@@ -91,6 +101,9 @@ bundle's.
 
 `screenshot = True` also saves a PNG to the test's outputs; it does not compare images. Browser tests
 use `$ROLLDOWN_BROWSER` or `google-chrome`. Limit their cost with ordinary tags and timeouts.
+
+`static_files` works as it does on a bundle. Browser tests fetch the files from `/`; Node tests read them
+next to the test, with `new URL("game.wasm", import.meta.url)`.
 
 A test may import private files of libraries in `associates`. Each library is linked in exactly one
 form, so the test and the code under test always share state.

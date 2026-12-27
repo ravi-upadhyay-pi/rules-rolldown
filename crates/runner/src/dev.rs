@@ -1,6 +1,6 @@
 //! Dev server: links raw sources, rebuilds when they change, and reloads the page.
 
-use crate::link::link;
+use crate::link::{files, link};
 use crate::manifest::Bundle;
 use crate::plugin::Registry;
 use crate::serve::serve;
@@ -25,9 +25,9 @@ setInterval(async () => {
 "#;
 
 /// Serves `bundle` until interrupted. Each request first rebuilds if a source file changed.
-pub fn dev(root: &Path, bundle: &Bundle, registry: &Registry, port: u16) -> Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .with_context(|| format!("port {port} is not available"))?;
+pub fn dev(root: &Path, bundle: &Bundle, registry: &Registry, host: &str, port: u16) -> Result<()> {
+    let listener = TcpListener::bind((host, port))
+        .with_context(|| format!("cannot listen on {host}:{port}"))?;
     let mut served = build(root, bundle, registry)?;
     let mut modified = modification_times(root, bundle);
     let mut version = 0;
@@ -53,13 +53,7 @@ pub fn dev(root: &Path, bundle: &Bundle, registry: &Registry, port: u16) -> Resu
 }
 
 fn build(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Files> {
-    let outputs = link(root, bundle, registry)?.into_iter();
-    let mut files: Files = outputs
-        .map(|output| (output.filename().to_string(), output.content_as_bytes().to_vec()))
-        .collect();
-    for (path, file) in &bundle.static_files {
-        files.insert(path.clone(), fs::read(root.join(file))?);
-    }
+    let mut files = files(root, bundle, &link(root, bundle, registry)?)?;
     let page = files.remove("index.html");
     let page = page.unwrap_or_else(|| default_page(&files, &bundle.label).into_bytes());
     let page = [page.as_slice(), RELOAD.as_bytes()].concat();

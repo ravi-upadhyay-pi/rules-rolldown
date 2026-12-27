@@ -71,15 +71,32 @@ pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Vec<Out
 /// Writes linked files and the bundle's static files to `out`.
 pub fn write(root: &Path, bundle: &Bundle, outputs: &[Output], out: &Path) -> Result<()> {
     fs::create_dir_all(out)?;
-    for output in outputs {
-        write_file(&out.join(output.filename()), output.content_as_bytes())?;
-    }
-    for (path, file) in &bundle.static_files {
-        let target = out.join(path);
-        ensure!(!target.exists(), "{}: static file {path} replaces an output", bundle.label);
-        write_file(&target, fs::read(root.join(file))?)?;
+    for (path, content) in files(root, bundle, outputs)? {
+        write_file(&out.join(path), content)?;
     }
     Ok(())
+}
+
+/// Output path to content, for linked files and the bundle's static files.
+pub(crate) fn files(
+    root: &Path,
+    bundle: &Bundle,
+    outputs: &[Output],
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut files: BTreeMap<_, _> = outputs
+        .iter()
+        .map(|output| (output.filename().to_string(), output.content_as_bytes().to_vec()))
+        .collect();
+    for (path, file) in &bundle.static_files {
+        let content =
+            fs::read(root.join(file)).with_context(|| format!("reading {}", file.display()))?;
+        ensure!(
+            files.insert(path.clone(), content).is_none(),
+            "{}: static file {path} replaces an output",
+            bundle.label
+        );
+    }
+    Ok(files)
 }
 
 fn options(root: &Path, bundle: &Bundle, input: Vec<InputItem>) -> BundlerOptions {

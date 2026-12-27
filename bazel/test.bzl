@@ -1,7 +1,7 @@
 """The Bazel `rolldown_test` rule."""
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
-load("//bazel:bundle.bzl", "FORCE_RAW", "link_inputs", "run_bundle")
+load("//bazel:bundle.bzl", "FORCE_RAW", "link_inputs", "run_bundle", "static_file_map")
 load("//bazel:cli.bzl", "CLI")
 load("//bazel:library.bzl", "PLUGIN_ATTRS", "bound_plugins", "link_info", "plugin_kwargs")
 load("//bazel:providers.bzl", "RolldownInfo", "label_id")
@@ -33,6 +33,7 @@ def _rolldown_test_impl(ctx):
         "test%d" % index: struct(library = id, path = path)
         for index, path in enumerate([path for path in srcs if ".test." in path])
     }
+    static_files = static_file_map(ctx)
     spec = bundle_spec(
         label = id,
         entries = entries,
@@ -41,10 +42,12 @@ def _rolldown_test_impl(ctx):
         mode = ctx.attr.mode,
         plugins = bound_plugins(ctx),
         sourcemap = True,
+        static_files = {path: file.path for path, file in static_files.items()},
         associates = [associate[RolldownInfo].id for associate in ctx.attr.associates],
         allow_node_builtins = ctx.attr.env != "browser",
     )
-    bundle = run_bundle(ctx, spec, depset(ctx.files.plugin_inputs, transitive = [link.files]))
+    own_files = static_files.values() + ctx.files.plugin_inputs
+    bundle = run_bundle(ctx, spec, depset(own_files, transitive = [link.files]))
     node = ctx.toolchains["@rules_nodejs//nodejs:toolchain_type"].nodeinfo.node
     command = [
         ctx.executable.cli.short_path,
@@ -78,6 +81,7 @@ _rolldown_test = rule(
         "associates": attr.label_list(providers = [RolldownInfo]),
         "env": attr.string(default = "happy-dom"),
         "screenshot": attr.bool(),
+        "static_files": attr.string_keyed_label_dict(allow_files = True),
         "mode": attr.string(default = "development"),
         "tsconfig": attr.string(default = "{}"),
         "force_raw": attr.bool(),
@@ -99,7 +103,8 @@ def rolldown_test(name, srcs, plugins = [], tsconfig = {}, **kwargs):
       tsconfig: Same as in `rolldown_lib`.
       **kwargs: `deps`, `associates` (libraries whose private files the test may import), `env`
         (`happy-dom` for a simulated DOM, `node`, or `browser` for a real one), `screenshot` (save
-        a PNG; needs `env = "browser"`), `mode`, `force_raw`, `cli`, and common attributes.
+        a PNG; needs `env = "browser"`), `static_files` (path to file, served from `/` in a browser
+        and placed next to the test in Node), `mode`, `force_raw`, `cli`, and common attributes.
     """
     _rolldown_test(
         name = name,
