@@ -76,9 +76,14 @@ files are public. `module_name` gives the library an import name, such as `@app/
 ### Static files
 
 `static_files = {"game.wasm": ":game", "img/logo.webp": "logo.webp"}` copies files into a bundle
-unchanged and serves them from `rolldown_dev`. An `index.html` there is the page itself. It loads
+unchanged and serves them from `rolldown_dev`. A directory is copied with everything in it, and
+`static_files = {".": "public"}` puts its contents at the top of the output. An `index.html` there is the page itself. It loads
 entries by name, so give the bundle and dev targets the same one with `entries = {"app": ":main"}`.
 `plugin("html")` writes a page of its own, so use one or the other.
+
+The dev server picks up edits to sources and checked-in static files by itself. After changing what a
+generated file is made from, such as a game compiled to WebAssembly, build the dev target again; the
+running server then switches to the new files.
 
 `rolldown_dev` listens on this machine only. To reach it from another one, run
 `bazel run //:dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
@@ -205,7 +210,7 @@ To migrate a repository step by step:
 
 ## Limits
 
-- Types are removed, not checked.
+- Types are removed, not checked. Run the TypeScript compiler separately if you need that.
 - Assets are imported (`import logo from "./logo.svg"`). `new URL("./logo.svg", import.meta.url)` is
   left as written, so its file is not copied.
 - With several entries or dynamic imports, shared chunks can run earlier than in the source order. Set
