@@ -163,3 +163,19 @@ fn write_makes_only_requested_packages_public() {
     assert!(read("ms/2.1.3/BUILD.bazel").contains(r#"visibility = ["//npm:__subpackages__"]"#));
     assert!(!directory.path().join("ms/BUILD.bazel").exists());
 }
+
+#[test]
+fn write_removes_packages_that_are_gone() {
+    // Arrange: a store that once held `react`, next to a file somebody wrote.
+    let directory = tempdir().unwrap();
+    store::write(directory.path(), "//npm", &add_all(&[&["react", "ms"]])).unwrap();
+    fs::write(directory.path().join("ms/BUCK"), "# written by hand").unwrap();
+
+    // Act: write a store without either package.
+    store::write(directory.path(), "//npm", &add_all(&[&["scheduler"]])).unwrap();
+
+    // Assert: only generated files were removed.
+    assert!(!directory.path().join("react").exists());
+    assert!(directory.path().join("ms/BUCK").exists());
+    assert!(directory.path().join("scheduler/0.27.0/BUILD.bazel").exists());
+}
