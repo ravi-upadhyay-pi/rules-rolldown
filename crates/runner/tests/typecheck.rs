@@ -24,11 +24,12 @@ fn project(code: &str) -> Project {
 
 fn check_with(project: &Project, extra: Value) -> anyhow::Result<()> {
     let mut spec = json!({
-        "library": "//app", "libraries": project.libraries, "types": {}, "options": {},
+        "library": "//app", "libraries": project.libraries, "packages": project.packages,
+        "types": {}, "options": {},
     });
     spec.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let tsrs = env::current_dir().unwrap().join(PathBuf::from(env::var_os("TSRS").unwrap()));
-    typecheck(project.root(), &serde_json::from_value(spec).unwrap(), &tsrs)
+    typecheck(project.root(), serde_json::from_value(spec).unwrap(), &tsrs)
 }
 
 fn check(project: &Project) -> anyhow::Result<()> {
@@ -109,7 +110,7 @@ fn typecheck_reads_types_packages_and_their_dependencies() {
     project.libraries[1]["deps"]["react"] = json!("react@19.0.0");
 
     // Act: check without and with the types.
-    let missing = check_with(&project, json!({"libraries": project.libraries[..3]}));
+    let missing = check_with(&project, json!({"packages": project.packages[..1]}));
     let wrong = check_with(&project, json!({"types": {"@types/react": "@types/react@19.0.0"}}));
 
     // Assert: untyped packages are reported, and types reach through two packages.

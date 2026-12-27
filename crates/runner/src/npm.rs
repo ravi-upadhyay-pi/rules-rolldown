@@ -1,6 +1,6 @@
 //! Finds files inside npm packages by reading their `package.json`.
 
-use crate::manifest::{Mode, Platform, read_json};
+use crate::manifest::{Mode, NpmPackage, Platform, read_json};
 use anyhow::{Context, Result};
 use oxc_resolver::{ResolveError, ResolveOptions, Resolver};
 use rolldown_common::PackageJson;
@@ -86,26 +86,32 @@ impl NpmResolver {
         Ok(Some(NpmTarget::Module(NpmModule { path, package_json, side_effects })))
     }
 
-    /// Resolves a package's public `subpath`, honoring `exports` before `browser`/`module`/`main`.
+    /// Resolves a package's public `subpath`: declared exports first, then `package.json`'s
+    /// `exports`, then its `browser`/`module`/`main`.
     pub fn resolve_package(
         &self,
-        package: &Path,
+        root: &Path,
+        package: &NpmPackage,
         subpath: &str,
         is_require: bool,
     ) -> Result<Option<NpmTarget>> {
-        let manifest: Value = read_json(&package.join("package.json"))?;
+        let directory = root.join(&package.directory);
+        if let Some(file) = package.exports.get(subpath) {
+            return self.resolve_from(&directory, &format!("./{file}"), is_require);
+        }
+        let manifest: Value = read_json(&directory.join("package.json"))?;
         match (&manifest["exports"], manifest["name"].as_str()) {
-            (Value::Null, _) | (_, None) => self.resolve_from(package, subpath, is_require),
+            (Value::Null, _) | (_, None) => self.resolve_from(&directory, subpath, is_require),
             (_, Some(name)) => {
                 let specifier = format!("{name}{}", &subpath[1..]);
-                self.resolve_from(package, &specifier, is_require)
+                self.resolve_from(&directory, &specifier, is_require)
             }
         }
     }
 
     /// Names of the packages that `package` expects its user to provide.
-    pub fn peers(package: &Path) -> Result<Vec<String>> {
-        let manifest: Value = read_json(&package.join("package.json"))?;
+    pub fn peers(root: &Path, package: &NpmPackage) -> Result<Vec<String>> {
+        let manifest: Value = read_json(&root.join(&package.directory).join("package.json"))?;
         let peers = manifest["peerDependencies"].as_object();
         Ok(peers.into_iter().flat_map(|peers| peers.keys().cloned()).collect())
     }

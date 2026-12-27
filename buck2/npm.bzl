@@ -17,7 +17,7 @@ def _rolldown_npm_lib_impl(ctx):
     spec = npm_spec(
         id = id,
         name = ctx.attrs.package_name or ctx.label.name,
-        package = package,
+        directory = package,
         deps = _dep_ids(id, [dep[RolldownInfo] for dep in ctx.attrs.deps]),
         exports = ctx.attrs.exports,
     )
@@ -92,7 +92,7 @@ def _npm_package_set_impl(ctx):
         RolldownInfo(
             id = root.id,
             name = root.name,
-            surface = npm_spec(id = root.id, name = root.name, package = "", deps = {}),
+            surface = npm_spec(id = root.id, name = root.name, directory = "", deps = {}),
             libraries = libraries,
             typed_libraries = libraries,
         ),

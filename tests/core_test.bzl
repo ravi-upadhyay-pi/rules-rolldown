@@ -4,10 +4,12 @@ load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load(
     "//starlark:core.bzl",
     "bind_plugin_inputs",
+    "check_spec",
     "compile_spec",
     "library_spec",
     "logical_path",
     "lower_plugins",
+    "npm_spec",
     "plugin",
     "surface",
     "test_platform",
@@ -47,6 +49,15 @@ def _compile_spec_omits_deps_test_impl(ctx):
 def _surface_omits_locations_test_impl(ctx):
     env = unittest.begin(ctx)
     asserts.false(env, "out/" in json.encode(surface(_library())))
+    return unittest.end(env)
+
+def _check_spec_separates_packages_test_impl(ctx):
+    env = unittest.begin(ctx)
+    package = npm_spec(id = "//react", name = "react", directory = "out/react", deps = {})
+    check = check_spec(_library(), [surface(_library(id = "//shared")), surface(package)])
+    asserts.equals(env, ["//shared"], [spec["id"] for spec in check["libraries"]])
+    asserts.equals(env, ["//react"], [spec["id"] for spec in check["packages"]])
+    asserts.false(env, "out/" in json.encode(check["packages"]))
     return unittest.end(env)
 
 def _plugin_inputs_become_options_test_impl(ctx):
@@ -89,6 +100,7 @@ def _npm_transitive_handles_cycles_test_impl(ctx):
 library_spec_names_deps_test = unittest.make(_library_spec_names_deps_test_impl)
 compile_spec_omits_deps_test = unittest.make(_compile_spec_omits_deps_test_impl)
 surface_omits_locations_test = unittest.make(_surface_omits_locations_test_impl)
+check_spec_separates_packages_test = unittest.make(_check_spec_separates_packages_test_impl)
 plugin_inputs_become_options_test = unittest.make(_plugin_inputs_become_options_test_impl)
 logical_path_names_external_files_test = unittest.make(_logical_path_names_external_files_test_impl)
 test_platform_follows_env_test = unittest.make(_test_platform_follows_env_test_impl)
@@ -101,6 +113,7 @@ def core_test_suite(name):
         library_spec_names_deps_test,
         compile_spec_omits_deps_test,
         surface_omits_locations_test,
+        check_spec_separates_packages_test,
         plugin_inputs_become_options_test,
         logical_path_names_external_files_test,
         test_platform_follows_env_test,

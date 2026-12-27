@@ -118,7 +118,7 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
             compile::write_compiled(&compiled, &out)
         }
         Command::Typecheck { spec, tsrs, out } => {
-            typecheck::typecheck(&root, &read_json(&spec)?, &tsrs)?;
+            typecheck::typecheck(&root, read_json(&spec)?, &tsrs)?;
             write_file(&out, VALIDATION_PASSED)
         }
         Command::Bundle { spec, out } => {

@@ -79,9 +79,8 @@ fn install_and_run(directory: &Path, lock: &Packages) -> Vec<String> {
     for (key, package) in &lock.packages {
         let tarball = directory.join(package.url.strip_prefix("file:").unwrap());
         unpack(&tarball, &package.integrity, &project.root().join("npm").join(key)).unwrap();
-        project.libraries.push(json!({
-            "id": key, "name": package.name, "package": format!("npm/{key}"), "deps": package.deps,
-            "platforms": ["browser", "node"],
+        project.packages.push(json!({
+            "id": key, "name": package.name, "directory": format!("npm/{key}"), "deps": package.deps,
         }));
     }
     let project = project.library(

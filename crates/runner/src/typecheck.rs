@@ -10,20 +10,26 @@
 //! ```
 
 use crate::manifest::{Library, Loader, TsConfig, TypecheckSpec, extension, is_declaration};
+use crate::resolve::{Graph, Node};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Fails if the library has type errors. Errors in its dependencies are theirs to report.
-pub fn typecheck(root: &Path, spec: &TypecheckSpec, tsrs: &Path) -> Result<()> {
+pub fn typecheck(root: &Path, spec: TypecheckSpec, tsrs: &Path) -> Result<()> {
+    let TypecheckSpec { library, libraries, packages, types, options } = spec;
+    let graph = Graph::new(libraries, packages, &[])?;
+    let Some(Node::Library(index)) = graph.node(&library) else {
+        bail!("no library {library}");
+    };
+    let library = &graph.libraries[index];
     let directory = tempfile::tempdir()?;
-    let project = Project { root, directory: fs::canonicalize(directory.path())?, spec };
-    let library = spec.libraries.iter().find(|library| library.id == spec.library);
-    let library = library.with_context(|| format!("no library {}", spec.library))?;
+    let directory = fs::canonicalize(directory.path())?;
+    let project = Project { root, directory, graph: &graph, types, options };
     project.write_sources()?;
     project.write_packages()?;
     project.link_direct_packages(library)?;
@@ -68,27 +74,19 @@ fn own_errors(report: &str, library: &Library) -> String {
 struct Project<'a> {
     root: &'a Path,
     directory: PathBuf,
-    spec: &'a TypecheckSpec,
+    graph: &'a Graph,
+    /// Import name to id of packages that only provide types.
+    types: BTreeMap<String, String>,
+    options: Map<String, Value>,
 }
 
 impl Project<'_> {
-    fn first_party(&self) -> impl Iterator<Item = &Library> {
-        self.spec.libraries.iter().filter(|library| library.package.is_none())
-    }
-
-    /// Packages with a number that is unique to each.
-    fn packages(&self) -> impl Iterator<Item = (usize, &Library, &Path)> {
-        let libraries = self.spec.libraries.iter().enumerate();
-        libraries
-            .filter_map(|(number, library)| Some((number, library, library.package.as_deref()?)))
-    }
-
     fn package_directory(&self, number: usize, name: &str) -> PathBuf {
         self.directory.join(format!("npm/{number}/node_modules/{name}"))
     }
 
     fn write_sources(&self) -> Result<()> {
-        for library in self.first_party() {
+        for library in &self.graph.libraries {
             for (path, file) in &library.srcs {
                 if matches!(library.loader(path), Loader::Code | Loader::Json) {
                     copy(&self.root.join(file), &self.directory.join("src").join(path))?;
@@ -99,44 +97,41 @@ impl Project<'_> {
     }
 
     fn write_packages(&self) -> Result<()> {
-        let numbers: HashMap<_, _> = self
-            .packages()
-            .map(|(number, library, _)| (library.id.as_str(), (number, library)))
-            .collect();
-        for (number, library, package) in self.packages() {
-            copy_types(&self.root.join(package), &self.package_directory(number, &library.name))?;
-            for (name, id) in &library.deps {
-                if let Some((dependency, target)) = numbers.get(id.as_str()) {
-                    let target = self.package_directory(*dependency, &target.name);
-                    link(&target, &self.package_directory(number, name))?;
-                }
+        for (number, package) in self.graph.packages.iter().enumerate() {
+            let directory = self.package_directory(number, &package.name);
+            copy_types(&self.root.join(&package.directory), &directory)?;
+            for (name, id) in &package.deps {
+                self.link_package(id, &self.package_directory(number, name))?;
             }
         }
         Ok(())
     }
 
+    /// Links `id` at `at` if it is a package. Libraries are found through `paths` instead.
+    fn link_package(&self, id: &str, at: &Path) -> Result<()> {
+        let Some(Node::Package(number)) = self.graph.node(id) else {
+            return Ok(());
+        };
+        link(&self.package_directory(number, &self.graph.packages[number].name), at)
+    }
+
     /// Makes packages visible to first-party code. The checked library chooses first, because its
     /// dependencies may use other versions.
     fn link_direct_packages(&self, library: &Library) -> Result<()> {
-        let others = self.first_party().filter(|other| other.id != library.id);
+        let others = self.graph.libraries.iter().filter(|other| other.id != library.id);
         let others = others.flat_map(|library| &library.deps);
         let mut wanted: BTreeMap<&str, &str> = BTreeMap::new();
-        for (name, id) in library.deps.iter().chain(&self.spec.types).chain(others) {
+        for (name, id) in library.deps.iter().chain(&self.types).chain(others) {
             wanted.entry(name).or_insert(id);
         }
         // Types that dependencies use in their public signatures.
-        for (_, package, _) in self.packages() {
+        for package in &self.graph.packages {
             if package.name.starts_with("@types/") {
                 wanted.entry(&package.name).or_insert(&package.id);
             }
         }
         for (name, id) in wanted {
-            if let Some((number, package, _)) =
-                self.packages().find(|(_, package, _)| package.id == id)
-            {
-                let target = self.package_directory(number, &package.name);
-                link(&target, &self.directory.join("node_modules").join(name))?;
-            }
+            self.link_package(id, &self.directory.join("node_modules").join(name))?;
         }
         Ok(())
     }
@@ -144,37 +139,37 @@ impl Project<'_> {
     fn tsconfig(&self, library: &Library) -> Value {
         let own = library.srcs.keys().filter(|path| library.loader(path) == Loader::Code);
         let own = own.filter(|path| is_typescript(path));
-        let declarations = self.first_party().flat_map(|library| library.srcs.keys());
+        let declarations = self.graph.libraries.iter().flat_map(|library| library.srcs.keys());
         let declarations = declarations.filter(|path| is_declaration(path));
         let files: BTreeSet<_> =
             own.chain(declarations).map(|path| format!("src/{path}")).collect();
         let files: Vec<_> = files.into_iter().chain(self.asset_types()).collect();
         let mut options = compiler_options(&library.tsconfig);
-        let types = self.spec.types.keys().filter_map(|name| name.strip_prefix("@types/"));
+        let types = self.types.keys().filter_map(|name| name.strip_prefix("@types/"));
         options.insert("types".into(), types.collect());
         options.insert("paths".into(), json!(self.import_paths()));
-        options.extend(self.spec.options.clone());
+        options.extend(self.options.clone());
         json!({"compilerOptions": options, "files": files})
     }
 
     /// Import specifier to file, for named libraries and packages with an `exports` override.
     fn import_paths(&self) -> BTreeMap<String, [String; 1]> {
         let mut paths = BTreeMap::new();
-        for (number, library) in self.spec.libraries.iter().enumerate() {
-            let base = match library.package {
-                Some(_) => format!("./npm/{number}/node_modules/{}", library.name),
-                None => "./src".to_string(),
-            };
+        for library in self.graph.libraries.iter().filter(|library| !library.name.is_empty()) {
             let only = library.srcs.keys().find(|path| !is_declaration(path));
             let default = || only.map(|path| BTreeMap::from([(".".to_string(), path.clone())]));
-            let exports = library.exports.clone().or_else(default).unwrap_or_default();
-            if !library.name.is_empty() {
-                for (subpath, path) in exports {
-                    paths.insert(
-                        format!("{}{}", library.name, &subpath[1..]),
-                        [format!("{base}/{path}")],
-                    );
-                }
+            for (subpath, path) in library.exports.clone().or_else(default).unwrap_or_default() {
+                paths.insert(
+                    format!("{}{}", library.name, &subpath[1..]),
+                    [format!("./src/{path}")],
+                );
+            }
+        }
+        for (number, package) in self.graph.packages.iter().enumerate() {
+            let name = &package.name;
+            for (subpath, path) in &package.exports {
+                let file = format!("./npm/{number}/node_modules/{name}/{path}");
+                paths.insert(format!("{name}{}", &subpath[1..]), [file]);
             }
         }
         paths
@@ -183,7 +178,7 @@ impl Project<'_> {
     /// Writes declarations for stylesheets and assets, as the bundler presents them.
     fn asset_types(&self) -> Option<String> {
         let mut modules = BTreeMap::new();
-        for library in self.first_party() {
+        for library in &self.graph.libraries {
             for path in library.srcs.keys() {
                 let exported = match library.loader(path) {
                     Loader::Code | Loader::Json => continue,

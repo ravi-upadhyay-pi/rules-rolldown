@@ -280,7 +280,7 @@ fn link_repository_with_typescript_sources_uses_exports_override() {
             &[("app/main.ts", "import value from 'repo';\nlog(value);")],
             json!({"deps": {"repo": "repo@1.0.0"}}),
         );
-    project.libraries[0]["exports"] = json!({".": "src/index.ts"});
+    project.packages[0]["exports"] = json!({".": "src/index.ts"});
 
     // Act: run every form.
     let logs = project.run(Mode::Production);
@@ -350,4 +350,25 @@ fn link_nested_subpackage_imports_parent_package_by_name() {
 
     // Assert: the nested subpath resolved its self-reference to the parent package.
     assert_eq!(output, ["core-ok+web"]);
+}
+
+#[test]
+fn link_package_entry_uses_its_main_export() {
+    // Arrange: a bundle that starts at a package instead of a library.
+    let project = Project::new()
+        .package(
+            "tool@1.0.0",
+            &[
+                ("package.json", r#"{"name": "tool", "main": "tool.js"}"#),
+                ("tool.js", "log('ran');"),
+            ],
+            json!({}),
+        )
+        .bundle(json!({"entries": {"app": {"library": "tool@1.0.0", "path": null}}}));
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: the package's own `main` was the entry.
+    assert_eq!(logs, ["ran"]);
 }

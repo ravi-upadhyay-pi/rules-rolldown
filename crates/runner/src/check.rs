@@ -3,7 +3,7 @@
 use crate::compile::{Content, compile_library, imports};
 use crate::css;
 use crate::link::is_runtime_helper;
-use crate::manifest::{CheckSpec, Loader, Mode, Platform};
+use crate::manifest::{CheckSpec, Library, Loader, Mode, Platform};
 use crate::plugin::Registry;
 use crate::resolve::Graph;
 use anyhow::{Context, Result, ensure};
@@ -16,11 +16,11 @@ use std::path::Path;
 ///
 /// Type-only imports count as using a dependency but are not required to resolve.
 pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
-    let id = spec.library.id.clone();
-    let imports = collect_imports(root, &spec, registry).with_context(|| id.clone())?;
-    let mut libraries = vec![spec.library];
-    libraries.extend(spec.deps);
-    let graph = Graph::new(libraries, &[])?;
+    let CheckSpec { library, mut libraries, packages } = spec;
+    let id = library.id.clone();
+    let imports = collect_imports(root, &library, registry).with_context(|| id.clone())?;
+    libraries.insert(0, library);
+    let graph = Graph::new(libraries, packages, &[])?;
     let library = &graph.libraries[0];
     let mut used = HashSet::new();
     let mut problems = Vec::new();
@@ -38,7 +38,7 @@ pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
         };
         match resolved {
             Ok(Some(target)) => {
-                used.insert(graph.libraries[target.library()].id.clone());
+                used.insert(graph.target_id(&target).to_string());
             }
             Ok(None) if import.is_runtime => {
                 problems.push(format!("{path}: `{specifier}` is not provided by `deps`"));
@@ -69,8 +69,7 @@ struct Import {
 type Imports = BTreeMap<(String, String), Import>;
 
 /// Collects imports from the original sources and from both compiled modes.
-fn collect_imports(root: &Path, spec: &CheckSpec, registry: &Registry) -> Result<Imports> {
-    let library = &spec.library;
+fn collect_imports(root: &Path, library: &Library, registry: &Registry) -> Result<Imports> {
     let mut found = Imports::new();
     for (path, file) in &library.srcs {
         if library.loader(path) == Loader::Code {
