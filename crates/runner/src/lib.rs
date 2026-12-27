@@ -12,6 +12,7 @@ pub mod resolve;
 mod serve;
 pub mod tarball;
 pub mod test_runner;
+pub mod typecheck;
 
 use crate::manifest::{Bundle, CheckSpec, Library, Mode, read_json, write_file};
 use crate::plugin::Registry;
@@ -43,6 +44,16 @@ enum Command {
         spec: PathBuf,
         #[arg(long, value_enum)]
         mode: Mode,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Reports type errors in a library.
+    Typecheck {
+        #[arg(long)]
+        spec: PathBuf,
+        /// The tsrs executable.
+        #[arg(long)]
+        tsrs: PathBuf,
         #[arg(long)]
         out: PathBuf,
     },
@@ -105,6 +116,10 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
             let library: Library = read_json(&spec)?;
             let compiled = compile::compile_library(&root, &library, mode, registry)?;
             compile::write_compiled(&compiled, &out)
+        }
+        Command::Typecheck { spec, tsrs, out } => {
+            typecheck::typecheck(&root, &read_json(&spec)?, &tsrs)?;
+            write_file(&out, VALIDATION_PASSED)
         }
         Command::Bundle { spec, out } => {
             let bundle: Bundle = read_json(&spec)?;

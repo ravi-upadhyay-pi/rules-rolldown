@@ -11,6 +11,7 @@ load(
     "library_spec",
     "lower_plugins",
     "surface",
+    "typecheck_spec",
 )
 
 PLUGIN_ATTRS = {
@@ -36,16 +37,28 @@ def bound_plugins(ctx):
         ctx.attrs.plugin_inputs,
     )
 
-def library_info(ctx, spec, deps, compiled = {}):
+def _lower_typecheck(typecheck):
+    """JSON of the `compilerOptions` in `typecheck`, or an empty string for `False`."""
+    if isinstance(typecheck, bool):
+        return "{}" if typecheck else ""
+    return json.encode(typecheck)
+
+def library_info(ctx, spec, deps, compiled = {}, types = []):
     """Provider for a library, given its spec and `{mode: compiled directory}`."""
+    library = struct(spec = spec, compiled = compiled)
     return RolldownInfo(
         id = spec["id"],
         name = spec["name"],
         surface = surface(spec),
         libraries = ctx.actions.tset(
             LibrarySet,
-            value = struct(spec = spec, compiled = compiled),
+            value = library,
             children = [dep[RolldownInfo].libraries for dep in deps],
+        ),
+        typed_libraries = ctx.actions.tset(
+            LibrarySet,
+            value = library,
+            children = [dep[RolldownInfo].typed_libraries for dep in deps + types],
         ),
     )
 
@@ -73,12 +86,14 @@ def _rolldown_lib_impl(ctx):
         keep_deps = [dep[RolldownInfo].id for dep in ctx.attrs.keep_deps],
     )
     compiled = _compile(ctx, spec) if ctx.attrs.prebundle else {}
+    info = library_info(ctx, spec, ctx.attrs.deps, compiled, types = ctx.attrs.types)
+    validations = [ValidationSpec(name = "imports", validation_result = _check(ctx, spec))]
+    if ctx.attrs.typecheck:
+        validations.append(ValidationSpec(name = "types", validation_result = _typecheck(ctx, info)))
     return [
         DefaultInfo(default_outputs = compiled.values() or ctx.attrs.srcs),
-        ValidationInfo(validations = [
-            ValidationSpec(name = "imports", validation_result = _check(ctx, spec)),
-        ]),
-        library_info(ctx, spec, ctx.attrs.deps, compiled),
+        ValidationInfo(validations = validations),
+        info,
     ]
 
 def _check(ctx, spec):
@@ -95,6 +110,31 @@ def _check(ctx, spec):
             result.as_output(),
         ),
         category = "rolldown_check",
+    )
+    return result
+
+def _typecheck(ctx, info):
+    """Checks types. Unlike `_check`, this reads dependencies, because types come from their code."""
+    spec = typecheck_spec(
+        library = info.id,
+        libraries = [library.spec for library in info.typed_libraries.traverse()],
+        types = [package[RolldownInfo] for package in ctx.attrs.types],
+        options = json.decode(ctx.attrs.typecheck),
+    )
+    result = ctx.actions.declare_output("typechecked.json")
+    tsrs = ctx.attrs._tsrs[DefaultInfo].default_outputs[0]
+    ctx.actions.run(
+        cmd_args(
+            ctx.attrs.cli[RunInfo],
+            "typecheck",
+            "--spec",
+            ctx.actions.write_json("typecheck.json", spec, with_inputs = True),
+            "--tsrs",
+            cmd_args(tsrs, format = "{}/tsrs"),
+            "--out",
+            result.as_output(),
+        ),
+        category = "rolldown_typecheck",
     )
     return result
 
@@ -136,15 +176,19 @@ _rolldown_lib = rule(
         "side_effects": attrs.option(attrs.list(attrs.source()), default = None),
         "platforms": attrs.list(attrs.string(), default = PLATFORMS),
         "bundle_imports": attrs.list(attrs.string(), default = []),
+        "typecheck": attrs.string(default = ""),
+        "types": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
+        "_tsrs": attrs.exec_dep(default = "//typecheck:tsrs"),
         "cli": cli_attr(),
     },
 )
 
-def rolldown_lib(name, srcs, plugins = [], tsconfig = {}, **kwargs):
+def rolldown_lib(name, srcs, plugins = [], tsconfig = {}, typecheck = False, **kwargs):
     """Same arguments as the Bazel rule of this name."""
     _rolldown_lib(
         name = name,
         srcs = srcs,
         tsconfig = json.encode(tsconfig),
+        typecheck = _lower_typecheck(typecheck),
         **(plugin_kwargs(plugins) | kwargs)
     )

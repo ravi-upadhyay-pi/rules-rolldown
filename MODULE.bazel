@@ -34,7 +34,11 @@ npm.from_lockfile(
     name = "rules_rolldown_npm",
     lock = "//bazel/happy_dom:npm_lock.json",
 )
-use_repo(npm, "rules_rolldown_npm")
+npm.from_lockfile(
+    name = "rules_rolldown_tsrs",
+    lock = "//typecheck:tarballs.json",
+)
+use_repo(npm, "rules_rolldown_npm", "rules_rolldown_tsrs")
 
 # Packages for the example and tests; repositories depending on this module do not see them.
 example_npm = use_extension("//bazel:extensions.bzl", "npm", dev_dependency = True)

@@ -8,6 +8,8 @@ RolldownInfo = provider(
         "surface": "JSON of what dependents check their imports against.",
         "records": "Postorder depset of `struct(spec, development, production)`: a library spec as JSON, and its compiled directory per mode or `None`.",
         "raw_files": "Depset of source files for the library and its dependencies.",
+        "type_records": "Depset of `struct(spec)` for everything the library's types can refer to.",
+        "type_files": "Depset of the files behind `type_records`.",
         "mode_files": "Dict of mode to the depset of files a link needs in that mode.",
     },
 )
