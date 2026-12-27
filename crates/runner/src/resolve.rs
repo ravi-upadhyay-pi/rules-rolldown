@@ -1,6 +1,6 @@
 //! Resolves imports between libraries and npm packages, using only declared metadata.
 
-use crate::manifest::{Library, NpmPackage, is_declaration};
+use crate::manifest::{Library, NpmPackage};
 use anyhow::{Result, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
@@ -114,12 +114,8 @@ impl Graph {
             Node::Library(library) => library,
         };
         let library = &self.libraries[target];
-        let path = match &library.exports {
-            Some(exports) => exports.get(&subpath).cloned(),
-            None => single_module(library).filter(|_| subpath == "."),
-        };
-        match path {
-            Some(path) => Ok(Target::File { library: target, path }),
+        match library.public_modules().get(subpath.as_str()) {
+            Some(path) => Ok(Target::File { library: target, path: path.to_string() }),
             None => bail!("`{specifier}`: {} does not export `{subpath}`", library.id),
         }
     }
@@ -170,12 +166,6 @@ fn split_specifier(specifier: &str) -> (&str, String) {
     let subpath = specifier[end..].trim_matches('/');
     let subpath = if subpath.is_empty() { ".".into() } else { format!("./{subpath}") };
     (&specifier[..end], subpath)
-}
-
-fn single_module(library: &Library) -> Option<String> {
-    let mut modules = library.srcs.keys().filter(|path| !is_declaration(path));
-    let module = modules.next()?;
-    modules.next().is_none().then(|| module.clone())
 }
 
 /// Joins `specifier` onto the directory of `path`, lexically.

@@ -110,3 +110,29 @@ fn check_stylesheet_imports_count_as_uses() {
     // Assert: it passes.
     assert!(result.is_ok(), "{result:?}");
 }
+
+#[test]
+fn check_stylesheet_import_prefers_relative_file() {
+    // Arrange: a folder with the same name and file as a dependency.
+    let project = Project::new()
+        .library(
+            "//app",
+            &[
+                ("app/main.ts", "import './app.css';"),
+                ("app/app.css", "@import 'theme/base.css';"),
+                ("app/theme/base.css", ""),
+            ],
+            json!({"deps": {"theme": "//theme"}}),
+        )
+        .library(
+            "//theme",
+            &[("theme/base.css", "")],
+            json!({"name": "theme", "exports": {"./base.css": "theme/base.css"}}),
+        );
+
+    // Act: check the library.
+    let error = project.check_error("//app");
+
+    // Assert: the folder was used, as it is when linking, so the dependency was not.
+    assert!(error.contains("dep `theme` is never imported"), "{error}");
+}

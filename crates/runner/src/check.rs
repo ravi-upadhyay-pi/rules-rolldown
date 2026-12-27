@@ -31,10 +31,11 @@ pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
             }
             continue;
         }
-        let relative = format!("./{specifier}");
-        let resolved = match graph.resolve(0, path, specifier) {
-            Ok(None) if import.is_css => graph.resolve(0, path, &relative),
-            resolved => resolved,
+        // CSS treats `button.css` as relative, so that is tried before package names.
+        let relative = import.is_css.then(|| graph.resolve(0, path, &format!("./{specifier}")));
+        let resolved = match relative {
+            Some(Ok(Some(target))) => Ok(Some(target)),
+            _ => graph.resolve(0, path, specifier),
         };
         match resolved {
             Ok(Some(target)) => {

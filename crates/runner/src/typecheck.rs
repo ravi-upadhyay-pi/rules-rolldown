@@ -156,9 +156,7 @@ impl Project<'_> {
     fn import_paths(&self) -> BTreeMap<String, [String; 1]> {
         let mut paths = BTreeMap::new();
         for library in self.graph.libraries.iter().filter(|library| !library.name.is_empty()) {
-            let only = library.srcs.keys().find(|path| !is_declaration(path));
-            let default = || only.map(|path| BTreeMap::from([(".".to_string(), path.clone())]));
-            for (subpath, path) in library.exports.clone().or_else(default).unwrap_or_default() {
+            for (subpath, path) in library.public_modules() {
                 paths.insert(
                     format!("{}{}", library.name, &subpath[1..]),
                     [format!("./src/{path}")],

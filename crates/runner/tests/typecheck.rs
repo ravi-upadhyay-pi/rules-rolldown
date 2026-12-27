@@ -64,6 +64,20 @@ fn typecheck_wrong_argument_fails() {
 
 #[test]
 #[ignore = "needs TSRS"]
+fn typecheck_library_without_main_module_fails() {
+    // Arrange: a type imported by name from a library with two modules and no `exports`.
+    let mut project = project("import type { Props } from '@app/ui';\nexport type Copy = Props;");
+    project.libraries[0]["exports"] = json!(null);
+
+    // Act: check it.
+    let error = check(&project).unwrap_err().to_string();
+
+    // Assert: the name leads nowhere, as it does when linking.
+    assert!(error.contains("TS2307"), "{error}");
+}
+
+#[test]
+#[ignore = "needs TSRS"]
 fn typecheck_leaves_errors_in_dependencies_to_them() {
     // Arrange: a correct app whose dependency has a type error.
     let project = project("import { button } from '@app/ui/button';\nbutton({ label: 'go' });");

@@ -207,6 +207,21 @@ impl Library {
         self.module_types.get(&suffix).copied().unwrap_or_else(|| Loader::for_path(path))
     }
 
+    /// Public subpath to logical path. Without `exports`, a library's only module is its `.`.
+    pub fn public_modules(&self) -> BTreeMap<&str, &str> {
+        if let Some(exports) = &self.exports {
+            return exports
+                .iter()
+                .map(|(subpath, path)| (subpath.as_str(), path.as_str()))
+                .collect();
+        }
+        let mut modules = self.srcs.keys().filter(|path| !is_declaration(path));
+        match (modules.next(), modules.next()) {
+            (Some(only), None) => BTreeMap::from([(".", only.as_str())]),
+            _ => BTreeMap::new(),
+        }
+    }
+
     /// Whether another library may import `path` directly.
     pub fn is_public(&self, path: &str) -> bool {
         self.exports
