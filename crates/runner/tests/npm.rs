@@ -311,3 +311,43 @@ fn link_two_copies_of_peer_fails() {
         "{error}"
     );
 }
+
+#[test]
+fn link_nested_subpackage_imports_parent_package_by_name() {
+    // Arrange: an npm package whose subpath has its own `package.json` and imports the parent by name.
+    let project = Project::new()
+        .package(
+            "widget@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{
+                        "name": "widget",
+                        "type": "module",
+                        "exports": {
+                            ".": "./dist/core.js",
+                            "./web": "./web/dist/web.js"
+                        }
+                    }"#,
+                ),
+                ("dist/core.js", "export const core = 'core-ok';"),
+                ("web/package.json", r#"{"type": "module"}"#),
+                (
+                    "web/dist/web.js",
+                    "import { core } from 'widget'; export const web = core + '+web';",
+                ),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { web } from 'widget/web'; log(web);")],
+            json!({"deps": {"widget": "widget@1.0.0"}}),
+        );
+
+    // Act: run in production mode.
+    let output = project.run(Mode::Production);
+
+    // Assert: the nested subpath resolved its self-reference to the parent package.
+    assert_eq!(output, ["core-ok+web"]);
+}
