@@ -81,10 +81,15 @@ impl Graph {
         self.resolve_dependency(library, specifier)
     }
 
-    /// Resolves a bare import through the importer's own deps, so versions never mix.
+    /// Resolves a bare import through the importer's own deps or npm self-reference.
     pub fn resolve_dependency(&self, library: &Library, specifier: &str) -> Result<Option<Target>> {
         let (name, subpath) = split_specifier(specifier);
-        let Some(target) = library.deps.get(name).and_then(|id| self.library(id)) else {
+        let target = library.deps.get(name).and_then(|id| self.library(id)).or_else(|| {
+            (library.package.is_some() && library.name == name)
+                .then(|| self.library(&library.id))
+                .flatten()
+        });
+        let Some(target) = target else {
             return Ok(None);
         };
         if self.libraries[target].package.is_some() {
