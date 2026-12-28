@@ -36,14 +36,44 @@ _npm_directory = rule(
 )
 
 def _npm_package_impl(ctx):
+    """Unpacks one npm tarball into a directory artifact and returns `NpmPackageInfo`."""
     tarball = ctx.attrs.tarball
     if not tarball:
-        tarball = ctx.actions.declare_output("package.tgz")
-        ctx.actions.run(
-            cmd_args("curl", "-fsSL", ctx.attrs.url, "-o", tarball.as_output()),
-            category = "npm_download",
-            local_only = True,
-        )
+        if ctx.attrs.sha256:
+            # Native `download_file` declares the content digest upfront so Buck2 can satisfy
+            # the tarball (and downstream `npm_unpack` actions) directly from an REAPI cache
+            # on a fresh runner without executing a local download. Content-based paths require
+            # both `sha256` and `size_bytes` so Buck2 knows the full CAS digest ahead of time.
+            tarball = ctx.actions.download_file(
+                "package.tgz",
+                ctx.attrs.url,
+                sha256 = ctx.attrs.sha256,
+                size_bytes = ctx.attrs.size_bytes,
+                has_content_based_path = ctx.attrs.size_bytes != None,
+            )
+        else:
+            # Backwards-compatible fallback when a target only records a sha512 `integrity` hash.
+            tarball = ctx.actions.declare_output("package.tgz")
+            ctx.actions.run(
+                cmd_args(
+                    "curl",
+                    "-fsSL",
+                    "--proto",
+                    "=http,https",
+                    "--proto-redir",
+                    "=http,https",
+                    "--connect-timeout",
+                    "30",
+                    "--max-time",
+                    "300",
+                    "-o",
+                    tarball.as_output(),
+                    "--",
+                    ctx.attrs.url,
+                ),
+                category = "npm_download",
+                local_only = True,
+            )
     package = ctx.actions.declare_output("package", dir = True)
     ctx.actions.run(
         cmd_args(
@@ -72,12 +102,15 @@ def _npm_package_impl(ctx):
     ]
 
 _npm_package = rule(
+    doc = "Downloads (when remote) and unpacks a single npm package without its dependencies.",
     impl = _npm_package_impl,
     attrs = {
         "package_name": attrs.string(),
         "url": attrs.string(default = ""),
         "tarball": attrs.option(attrs.source(), default = None),
         "integrity": attrs.string(),
+        "sha256": attrs.string(default = ""),
+        "size_bytes": attrs.option(attrs.int(), default = None),
         "dep_ids": attrs.dict(attrs.string(), attrs.string()),
         "_toolchain": rolldown_toolchain_dep(),
     },
@@ -108,11 +141,17 @@ def rolldown_npm_lib(
         tarball = None,
         url = "",
         integrity = None,
+        sha256 = None,
+        size_bytes = None,
         transitive = [],
         deps = [],
         visibility = [],
         **kwargs):
-    """Same arguments as the Bazel rule of this name, plus `url` to download the tarball."""
+    """Declares an npm package from a local directory, checked-in tarball, or remote URL.
+
+    When `url` and `sha256` (optionally with `size_bytes`) are set, Buck2 fetches the archive via
+    native `ctx.actions.download_file` so remote caches can skip re-downloading it.
+    """
     if not (tarball or url):
         _npm_directory(name = name, deps = deps, visibility = visibility, **kwargs)
         return
@@ -123,6 +162,8 @@ def rolldown_npm_lib(
         tarball = tarball,
         url = url,
         integrity = integrity,
+        sha256 = sha256 or "",
+        size_bytes = size_bytes,
         dep_ids = dep_labels,
         visibility = visibility,
     )
@@ -191,6 +232,8 @@ def npm_packages(lock):
             url = "" if is_file else url,
             tarball = url.removeprefix("file:") if is_file else None,
             integrity = package["integrity"],
+            sha256 = "" if is_file else (package.get("sha256") or ""),
+            size_bytes = None if is_file else package.get("size_bytes"),
             deps = {name: ":" + dep for name, dep in package["deps"].items()},
             transitive = [":" + dep for dep in npm_transitive(packages, key)],
         )

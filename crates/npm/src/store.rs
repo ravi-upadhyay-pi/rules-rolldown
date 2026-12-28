@@ -7,6 +7,7 @@
 //! npm/scopes/app/ui/1.0.0/…         the same for `@app/ui`
 //! ```
 
+use crate::digest;
 use crate::packages::{Package, Packages};
 use anyhow::{Context, Result, ensure};
 use std::fs;
@@ -69,10 +70,24 @@ impl Target<'_> {
         self.render("@rules_rolldown//bazel:defs.bzl", &tarball, &visibility)
     }
 
+    /// Renders the Buck2 target, emitting `sha256` and `size_bytes` for remote URLs so Buck2 can
+    /// fetch or cache-hit tarballs via `ctx.actions.download_file`.
     fn buck(&self) -> String {
         let source = match self.package.url.strip_prefix("file:") {
             Some(file) => format!("    tarball = \"{}:{file}\",\n", self.label),
-            None => format!("    url = \"{}\",\n", self.package.url),
+            None => {
+                let mut lines = String::new();
+                if let Some(sha256) =
+                    self.package.sha256.as_deref().filter(|hash| digest::is_hex_sha256(hash))
+                {
+                    lines.push_str(&format!("    sha256 = \"{sha256}\",\n"));
+                    if let Some(size_bytes) = self.package.size_bytes {
+                        lines.push_str(&format!("    size_bytes = {size_bytes},\n"));
+                    }
+                }
+                lines.push_str(&format!("    url = \"{}\",\n", self.package.url));
+                lines
+            }
         };
         let visibility = format!("{}/...", self.label);
         self.render("@rules_rolldown//:defs.bzl", &source, &visibility)

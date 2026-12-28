@@ -7,8 +7,9 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use common::{Form, Project, execute};
 use flate2::{Compression, write::GzEncoder};
+use rolldown_npm::digest;
 use rolldown_npm::lockfile;
-use rolldown_npm::packages::Packages;
+use rolldown_npm::packages::{Names, Package, Packages};
 use rules_rolldown::manifest::Mode;
 use rules_rolldown::tarball::unpack;
 use serde_json::json;
@@ -238,4 +239,150 @@ fn unpack_changed_tarball_fails() {
     // Assert: nothing is written.
     assert!(format!("{error:#}").contains("integrity mismatch"), "{error:#}");
     assert!(!directory.path().join("out").exists());
+}
+
+fn http_package(name: &str, integrity: &str, sha256: Option<String>, size_bytes: Option<u64>) -> Package {
+    Package {
+        name: name.into(),
+        version: "1.0.0".into(),
+        integrity: integrity.into(),
+        sha256,
+        size_bytes,
+        url: format!("https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"),
+        deps: Names::new(),
+        peers: Names::new(),
+    }
+}
+
+#[test]
+fn reuse_matching_http_digest_carries_over() {
+    // Arrange: an existing lockfile with a matching digest, a changed integrity, and a malformed hash.
+    let valid_sha256 = "0123456789abcdef".repeat(4);
+    let mut existing = Packages::default();
+    existing.packages.insert(
+        "same@1.0.0".into(),
+        http_package("same", "sha512-same", Some(valid_sha256.clone()), Some(42)),
+    );
+    existing.packages.insert(
+        "changed@1.0.0".into(),
+        http_package("changed", "sha512-old", Some(valid_sha256.clone()), Some(99)),
+    );
+    existing.packages.insert(
+        "malformed@1.0.0".into(),
+        http_package("malformed", "sha512-ok", Some("not-a-sha256".into()), Some(10)),
+    );
+    let mut target = Packages::default();
+    target.packages.insert("same@1.0.0".into(), http_package("same", "sha512-same", None, None));
+    target
+        .packages
+        .insert("changed@1.0.0".into(), http_package("changed", "sha512-new", None, None));
+    target
+        .packages
+        .insert("malformed@1.0.0".into(), http_package("malformed", "sha512-ok", None, None));
+
+    // Act: reuse digests and serialize to JSON.
+    digest::reuse(&mut target, &existing);
+    let rendered = target.to_json().unwrap();
+
+    // Assert: only the matching valid digest carried over and serialized.
+    assert_eq!(target.packages["same@1.0.0"].sha256, Some(valid_sha256.clone()));
+    assert_eq!(target.packages["same@1.0.0"].size_bytes, Some(42));
+    assert_eq!(target.packages["changed@1.0.0"].sha256, None);
+    assert_eq!(target.packages["changed@1.0.0"].size_bytes, None);
+    assert_eq!(target.packages["malformed@1.0.0"].sha256, None);
+    assert!(rendered.contains(&format!("\"sha256\": \"{valid_sha256}\"")), "{rendered}");
+    assert!(rendered.contains("\"size_bytes\": 42"), "{rendered}");
+}
+
+#[test]
+fn reuse_file_package_is_ignored() {
+    // Arrange: an existing lockfile recording a digest on a `file:` package.
+    let valid_sha256 = "0123456789abcdef".repeat(4);
+    let mut existing = Packages::default();
+    existing.packages.insert(
+        "local@1.0.0".into(),
+        Package {
+            url: "file:tarballs/local-1.0.0.tgz".into(),
+            ..http_package("local", "sha512-same", Some(valid_sha256), Some(42))
+        },
+    );
+    let mut target = Packages::default();
+    target.packages.insert(
+        "local@1.0.0".into(),
+        Package {
+            url: "file:tarballs/local-1.0.0.tgz".into(),
+            ..http_package("local", "sha512-same", None, None)
+        },
+    );
+
+    // Act: reuse digests.
+    digest::reuse(&mut target, &existing);
+
+    // Assert: `file:` packages never receive reused HTTP digests.
+    assert_eq!(target.packages["local@1.0.0"].sha256, None);
+    assert_eq!(target.packages["local@1.0.0"].size_bytes, None);
+}
+
+#[test]
+fn check_lock_missing_http_digest_fails() {
+    // Arrange: a lockfile JSON that matches package versions but omits `sha256` and `size_bytes`.
+    let mut packages = Packages::default();
+    packages.packages.insert("pkg@1.0.0".into(), http_package("pkg", "sha512-abc", None, None));
+    let current = packages.to_json().unwrap();
+
+    // Act: check the lockfile offline.
+    let ok = digest::check_lock(&mut packages, &current).unwrap();
+
+    // Assert: `--check` rejects lockfiles missing HTTP tarball digests.
+    assert!(!ok);
+}
+
+#[test]
+fn check_lock_complete_http_digest_passes() {
+    // Arrange: a lockfile JSON carrying valid `sha256` and `size_bytes` for its HTTP package.
+    let valid_sha256 = "0123456789abcdef".repeat(4);
+    let mut recorded = Packages::default();
+    recorded.packages.insert(
+        "pkg@1.0.0".into(),
+        http_package("pkg", "sha512-abc", Some(valid_sha256), Some(512)),
+    );
+    let current = recorded.to_json().unwrap();
+    let mut fresh = Packages::default();
+    fresh.packages.insert("pkg@1.0.0".into(), http_package("pkg", "sha512-abc", None, None));
+
+    // Act: check the lockfile offline.
+    let ok = digest::check_lock(&mut fresh, &current).unwrap();
+
+    // Assert: `--check` reuses the valid digest and passes.
+    assert!(ok);
+}
+
+#[test]
+fn read_existing_corrupt_json_returns_none() {
+    // Arrange: a merge-conflicted existing lockfile on disk.
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("npm_lock.json");
+    fs::write(&path, "<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> branch\n").unwrap();
+
+    // Act: read it as an optional digest cache.
+    let existing = digest::read_existing(&path);
+
+    // Assert: corrupt JSON is ignored instead of failing `lock` or `sync`.
+    assert!(existing.is_none());
+}
+
+#[test]
+fn is_http_matches_schemes_case_insensitively() {
+    // Arrange: uppercase HTTP/HTTPS URLs alongside a local `file:` URL.
+    let urls = [
+        ("HTTPS://registry.npmjs.org/ms/-/ms-1.0.0.tgz", true),
+        ("Http://registry.npmjs.org/ms/-/ms-1.0.0.tgz", true),
+        ("file:tarballs/local-1.0.0.tgz", false),
+    ];
+
+    // Act: classify each URL.
+    let results: Vec<_> = urls.iter().map(|(url, _)| digest::is_http(url)).collect();
+
+    // Assert: both HTTP and HTTPS schemes match regardless of ASCII case.
+    assert_eq!(results, urls.iter().map(|(_, expected)| *expected).collect::<Vec<_>>());
 }

@@ -1,10 +1,15 @@
 //! `rolldown-npm add` resolves like npm, from a registry saved on disk.
 
+use base64::Engine;
+use base64::prelude::{BASE64_STANDARD, BASE64_STANDARD_NO_PAD};
 use rolldown_npm::add::add;
-use rolldown_npm::packages::Packages;
+use rolldown_npm::digest;
+use rolldown_npm::packages::{Names, Package, Packages};
 use rolldown_npm::registry::Registry;
 use rolldown_npm::store;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256, Sha512};
+use std::cell::RefCell;
 use std::fs;
 use tempfile::{TempDir, tempdir};
 
@@ -178,4 +183,231 @@ fn write_removes_packages_that_are_gone() {
     assert!(!directory.path().join("react").exists());
     assert!(directory.path().join("ms/BUCK").exists());
     assert!(directory.path().join("scheduler/0.27.0/BUILD.bazel").exists());
+}
+
+fn http_package(name: &str, integrity: &str, sha256: Option<String>, size_bytes: Option<u64>) -> Package {
+    Package {
+        name: name.into(),
+        version: "1.0.0".into(),
+        integrity: integrity.into(),
+        sha256,
+        size_bytes,
+        url: format!("https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"),
+        deps: Names::new(),
+        peers: Names::new(),
+    }
+}
+
+fn sri_sha512(bytes: &[u8]) -> String {
+    format!("sha512-{}", BASE64_STANDARD.encode(Sha512::digest(bytes)))
+}
+
+fn sri_sha256(bytes: &[u8]) -> String {
+    format!("sha256-{}", BASE64_STANDARD.encode(Sha256::digest(bytes)))
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn write_emits_sha256_and_size_bytes_in_buck_for_http_packages() {
+    // Arrange: a store with one HTTP package carrying sha256 + size_bytes and one legacy package.
+    let mut packages = Packages::default();
+    let sha256 = "a".repeat(64);
+    packages.packages.insert(
+        "ms@1.0.0".into(),
+        http_package("ms", "sha512-abc", Some(sha256.clone()), Some(1234)),
+    );
+    packages.packages.insert("legacy@1.0.0".into(), http_package("legacy", "sha512-def", None, None));
+    let directory = tempdir().unwrap();
+
+    // Act: write the store.
+    store::write(directory.path(), "//npm", &packages).unwrap();
+
+    // Assert: Buck2 emits sha256 + size_bytes only when set; Bazel BUILD.bazel never emits them.
+    let buck = fs::read_to_string(directory.path().join("ms/1.0.0/BUCK")).unwrap();
+    assert!(buck.contains(&format!("    sha256 = \"{sha256}\",\n")), "{buck}");
+    assert!(buck.contains("    size_bytes = 1234,\n"), "{buck}");
+    assert!(
+        buck.contains("    url = \"https://registry.npmjs.org/ms/-/ms-1.0.0.tgz\",\n"),
+        "{buck}"
+    );
+    let bazel = fs::read_to_string(directory.path().join("ms/1.0.0/BUILD.bazel")).unwrap();
+    assert!(!bazel.contains("sha256"), "{bazel}");
+    assert!(!bazel.contains("size_bytes"), "{bazel}");
+    let legacy_buck = fs::read_to_string(directory.path().join("legacy/1.0.0/BUCK")).unwrap();
+    assert!(!legacy_buck.contains("sha256"), "{legacy_buck}");
+    assert!(!legacy_buck.contains("size_bytes"), "{legacy_buck}");
+}
+
+#[test]
+fn write_omits_orphan_and_malformed_size_bytes_in_buck() {
+    // Arrange: one HTTP package with `size_bytes` but no `sha256`, and one with malformed `sha256`.
+    let mut packages = Packages::default();
+    packages.packages.insert("orphan@1.0.0".into(), http_package("orphan", "sha512-a", None, Some(99)));
+    packages.packages.insert(
+        "bad@1.0.0".into(),
+        http_package("bad", "sha512-b", Some("not-a-hex-sha256".into()), Some(88)),
+    );
+    let directory = tempdir().unwrap();
+
+    // Act: write the store.
+    store::write(directory.path(), "//npm", &packages).unwrap();
+
+    // Assert: Buck2 emits neither `sha256` nor `size_bytes` for either package.
+    let orphan_buck = fs::read_to_string(directory.path().join("orphan/1.0.0/BUCK")).unwrap();
+    assert!(!orphan_buck.contains("sha256"), "{orphan_buck}");
+    assert!(!orphan_buck.contains("size_bytes"), "{orphan_buck}");
+    let bad_buck = fs::read_to_string(directory.path().join("bad/1.0.0/BUCK")).unwrap();
+    assert!(!bad_buck.contains("sha256"), "{bad_buck}");
+    assert!(!bad_buck.contains("size_bytes"), "{bad_buck}");
+}
+
+#[test]
+fn populate_reuses_cached_fetches_new_and_skips_local() {
+    // Arrange: one cached HTTP package, one new HTTP package, and one local `file:` package.
+    let cached_bytes = b"cached-tarball";
+    let fresh_bytes = b"fresh-tarball-bytes";
+    let mut existing = Packages::default();
+    existing.packages.insert(
+        "cached@1.0.0".into(),
+        http_package(
+            "cached",
+            &sri_sha512(cached_bytes),
+            Some(hex_sha256(cached_bytes)),
+            Some(cached_bytes.len() as u64),
+        ),
+    );
+    let mut packages = Packages::default();
+    packages
+        .packages
+        .insert("cached@1.0.0".into(), http_package("cached", &sri_sha512(cached_bytes), None, None));
+    packages
+        .packages
+        .insert("fresh@1.0.0".into(), http_package("fresh", &sri_sha512(fresh_bytes), None, None));
+    packages.packages.insert(
+        "local@1.0.0".into(),
+        Package {
+            url: "file:registry/local-1.0.0.tgz".into(),
+            ..http_package("local", "sha512-unused", None, None)
+        },
+    );
+    let fetched = RefCell::new(Vec::new());
+
+    // Act: populate digests against the fake fetcher.
+    digest::populate(&mut packages, Some(&existing), &|url| {
+        fetched.borrow_mut().push(url.to_string());
+        Ok(fresh_bytes.to_vec())
+    })
+    .unwrap();
+
+    // Assert: only `fresh` was fetched; `cached` was reused and `local` was untouched.
+    assert_eq!(*fetched.borrow(), vec!["https://registry.npmjs.org/fresh/-/fresh-1.0.0.tgz"]);
+    assert_eq!(packages.packages["cached@1.0.0"].sha256, Some(hex_sha256(cached_bytes)));
+    assert_eq!(packages.packages["cached@1.0.0"].size_bytes, Some(cached_bytes.len() as u64));
+    assert_eq!(packages.packages["fresh@1.0.0"].sha256, Some(hex_sha256(fresh_bytes)));
+    assert_eq!(packages.packages["fresh@1.0.0"].size_bytes, Some(fresh_bytes.len() as u64));
+    assert_eq!(packages.packages["local@1.0.0"].sha256, None);
+    assert_eq!(packages.packages["local@1.0.0"].size_bytes, None);
+}
+
+#[test]
+fn populate_integrity_mismatch_fails() {
+    // Arrange: an HTTP package whose downloaded bytes do not match its integrity hash.
+    let mut packages = Packages::default();
+    packages.packages.insert(
+        "bad@1.0.0".into(),
+        http_package("bad", &sri_sha512(b"expected"), None, None),
+    );
+
+    // Act: populate with tampered bytes.
+    let error = digest::populate(&mut packages, None, &|_| Ok(b"tampered".to_vec())).unwrap_err();
+
+    // Assert: verification fails before recording a digest.
+    assert!(format!("{error:#}").contains("integrity mismatch"), "{error:#}");
+    assert_eq!(packages.packages["bad@1.0.0"].sha256, None);
+}
+
+#[test]
+fn populate_malformed_existing_sha256_recomputes() {
+    // Arrange: a package already carrying a malformed `sha256` and a `size_bytes`.
+    let bytes = b"real-tarball";
+    let mut packages = Packages::default();
+    packages.packages.insert(
+        "pkg@1.0.0".into(),
+        http_package("pkg", &sri_sha512(bytes), Some("not-valid-hex".into()), Some(1)),
+    );
+
+    // Act: populate digests.
+    digest::populate(&mut packages, None, &|_| Ok(bytes.to_vec())).unwrap();
+
+    // Assert: the malformed digest was replaced with the verified hash and length.
+    assert_eq!(packages.packages["pkg@1.0.0"].sha256, Some(hex_sha256(bytes)));
+    assert_eq!(packages.packages["pkg@1.0.0"].size_bytes, Some(bytes.len() as u64));
+}
+
+#[test]
+fn populate_duplicate_url_and_integrity_downloads_once() {
+    // Arrange: two peer-dependency copies pointing at the same tarball URL and integrity hash.
+    let bytes = b"shared-peer-tarball";
+    let integrity = sri_sha512(bytes);
+    let mut packages = Packages::default();
+    packages.packages.insert("pkg@1.0.0(a@1)".into(), http_package("pkg", &integrity, None, None));
+    packages.packages.insert("pkg@1.0.0(b@2)".into(), http_package("pkg", &integrity, None, None));
+    let fetches = RefCell::new(0usize);
+
+    // Act: populate digests.
+    digest::populate(&mut packages, None, &|_| {
+        *fetches.borrow_mut() += 1;
+        Ok(bytes.to_vec())
+    })
+    .unwrap();
+
+    // Assert: the tarball was fetched only once and both entries got its digest.
+    assert_eq!(*fetches.borrow(), 1);
+    assert_eq!(packages.packages["pkg@1.0.0(a@1)"].sha256, Some(hex_sha256(bytes)));
+    assert_eq!(packages.packages["pkg@1.0.0(b@2)"].sha256, Some(hex_sha256(bytes)));
+}
+
+#[test]
+fn compute_multi_entry_sri_strongest_match_passes() {
+    // Arrange: an SRI string with a non-matching sha256 and a matching sha512.
+    let bytes = b"sri-payload";
+    let integrity = format!("{} {}", sri_sha256(b"other"), sri_sha512(bytes));
+
+    // Act: compute and verify the digest.
+    let digest = digest::compute(bytes, &integrity).unwrap();
+
+    // Assert: the strongest algorithm (`sha512`) matched.
+    assert_eq!(digest.sha256, hex_sha256(bytes));
+    assert_eq!(digest.size_bytes, bytes.len() as u64);
+}
+
+#[test]
+fn compute_multi_entry_sri_strongest_mismatch_fails() {
+    // Arrange: an SRI string with a valid sha256 alongside a mismatched sha512.
+    let bytes = b"sri-payload";
+    let integrity = format!("{} {}", sri_sha256(bytes), sri_sha512(b"tampered"));
+
+    // Act: compute and verify the digest.
+    let error = digest::compute(bytes, &integrity).unwrap_err();
+
+    // Assert: W3C SRI rejects the payload because the strongest algorithm (`sha512`) did not match.
+    assert!(format!("{error:#}").contains("integrity mismatch"), "{error:#}");
+}
+
+#[test]
+fn compute_sri_options_and_unpadded_base64_passes() {
+    // Arrange: an SRI string with unpadded base64, a `?options` suffix, and a sibling wrong entry.
+    let bytes = b"sri-options-payload";
+    let unpadded = BASE64_STANDARD_NO_PAD.encode(Sha512::digest(bytes));
+    let integrity = format!("{} SHA512-{unpadded}?ct=application/octet-stream", sri_sha512(b"old"));
+
+    // Act: compute and verify the digest.
+    let digest = digest::compute(bytes, &integrity).unwrap();
+
+    // Assert: options are stripped, unpadded base64 decodes, and any strongest-group match passes.
+    assert_eq!(digest.sha256, hex_sha256(bytes));
+    assert_eq!(digest.size_bytes, bytes.len() as u64);
 }

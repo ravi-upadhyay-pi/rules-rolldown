@@ -115,6 +115,8 @@ fn parse_pnpm(text: &str) -> Result<Packages> {
             name: name.to_string(),
             version: version.to_string(),
             integrity: require_integrity(base, &package.resolution.integrity)?,
+            sha256: None,
+            size_bytes: None,
             url: url.unwrap_or_else(|| registry_url(name, version)),
             deps,
             peers: Names::new(),
@@ -210,6 +212,8 @@ fn parse_npm(text: &str) -> Result<Packages> {
         let package = Package {
             version: package.version.clone(),
             integrity: require_integrity(location, &package.integrity)?,
+            sha256: None,
+            size_bytes: None,
             url: url.unwrap_or_else(|| registry_url(&name, &package.version)),
             name,
             deps,
