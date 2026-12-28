@@ -1,7 +1,7 @@
 """The Buck2 `rolldown_lib` rule."""
 
-load("//buck2:cli.bzl", "cli_attr")
 load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path")
+load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load(
     "//starlark:core.bzl",
     "MODES",
@@ -103,7 +103,7 @@ def _check(ctx, spec):
     result = ctx.actions.declare_output("checked.json")
     ctx.actions.run(
         cmd_args(
-            ctx.attrs.cli[RunInfo],
+            ctx.attrs._toolchain[RolldownToolchainInfo].runner,
             "check",
             "--spec",
             ctx.actions.write_json("check.json", check, with_inputs = True),
@@ -126,7 +126,7 @@ def _typecheck(ctx, info):
     tsrs = ctx.attrs._tsrs[DefaultInfo].default_outputs[0]
     ctx.actions.run(
         cmd_args(
-            ctx.attrs.cli[RunInfo],
+            ctx.attrs._toolchain[RolldownToolchainInfo].runner,
             "typecheck",
             "--spec",
             ctx.actions.write_json("typecheck.json", spec, with_inputs = True),
@@ -147,7 +147,7 @@ def _compile(ctx, spec):
         out = ctx.actions.declare_output(mode, dir = True)
         ctx.actions.run(
             cmd_args(
-                ctx.attrs.cli[RunInfo],
+                ctx.attrs._toolchain[RolldownToolchainInfo].runner,
                 "compile",
                 "--spec",
                 spec_file,
@@ -180,7 +180,7 @@ _rolldown_lib = rule(
         "typecheck": attrs.string(default = ""),
         "types": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
         "_tsrs": attrs.exec_dep(default = "//typecheck:tsrs"),
-        "cli": cli_attr(),
+        "_toolchain": rolldown_toolchain_dep(),
     },
 )
 

@@ -1,8 +1,8 @@
 """Buck2 rules for npm packages, from a lockfile or a checked-out repository."""
 
-load("//buck2:cli.bzl", "cli_attr")
 load("//buck2:library.bzl", "library_info")
 load("//buck2:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "label_id")
+load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load("//starlark:core.bzl", "npm_spec", _dep_ids = "dep_ids")
 load("//starlark:npm.bzl", "npm_transitive")
 
@@ -47,7 +47,7 @@ def _npm_package_impl(ctx):
     package = ctx.actions.declare_output("package", dir = True)
     ctx.actions.run(
         cmd_args(
-            ctx.attrs._cli[RunInfo],
+            ctx.attrs._toolchain[RolldownToolchainInfo].runner,
             ["npm-unpack", "--integrity", ctx.attrs.integrity, "--tarball"],
             tarball,
             "--out",
@@ -79,7 +79,7 @@ _npm_package = rule(
         "tarball": attrs.option(attrs.source(), default = None),
         "integrity": attrs.string(),
         "dep_ids": attrs.dict(attrs.string(), attrs.string()),
-        "_cli": cli_attr(),
+        "_toolchain": rolldown_toolchain_dep(),
     },
 )
 

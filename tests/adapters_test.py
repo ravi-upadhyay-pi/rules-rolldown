@@ -11,8 +11,11 @@ BUILD_SYSTEM_NAMES = {
     "module_extension", "native", "provider", "read_config", "repository_rule", "rule",
     "transitive_set",
 }
-# Buck2 loads lockfiles directly, and its rules need no separate freshness test.
-ONLY_IN_ONE_ADAPTER = {"RolldownInfo", "npm_lock_test", "npm_packages", "npm_tarball_files"}
+# Buck2 loads lockfiles directly, resolves its runner via a repo-level toolchain, and needs no
+# separate lockfile freshness test.
+ONLY_IN_ONE_ADAPTER = {
+    "RolldownInfo", "npm_lock_test", "npm_packages", "npm_tarball_files", "rolldown_toolchain",
+}
 
 
 def assigned_names(path):
@@ -79,6 +82,9 @@ class AdaptersTest(unittest.TestCase):
         bazel = rule_attributes("bazel/")
         buck2 = rule_attributes("buck2/")
         bazel["_rolldown_lib"] -= {"declares_side_effects", "tsrs"}
+        # Buck2 resolves the runner through a repo-level `rolldown_toolchain` instead of per-target `cli`.
+        for name in ["_rolldown_lib", "_rolldown_bundle", "_rolldown_dev", "_rolldown_test"]:
+            bazel[name] -= {"cli"}
         for name in [
             "_rolldown_lib", "_rolldown_bundle", "_rolldown_dev", "_rolldown_test",
             "_npm_directory", "npm_alias",

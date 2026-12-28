@@ -63,6 +63,7 @@ or `force_raw = True` on one target.
 | `rolldown_test` | Runs `*.test.*` files. A test fails by throwing. |
 | `rolldown_npm_lib` | One npm package. |
 | `rolldown_cli` | A runner that includes your own Rust plugins. |
+| `rolldown_toolchain` | Declares the runner (and type checker) used by Buck2 rules across a workspace. |
 
 ### Libraries
 
@@ -154,8 +155,8 @@ Plugins are Rust crates with a `register` function. A
   **collects** data from each module and the bundle side with the same name receives all of it.
 
 Two plugins are built in: `plugin("banner", text = "…")` and `plugin("html", title = "…")`. Add
-others with `rolldown_cli(plugins = [...])` and pass the result as `cli`. Targets without plugins keep
-using the stock runner, so editing a plugin does not rebuild them.
+others with `rolldown_cli(plugins = ...)` and pass the result as `cli` in Bazel, or point
+`[rolldown] toolchain` in `.buckconfig` at a `rolldown_toolchain` in Buck2.
 
 ## npm packages
 
@@ -251,9 +252,10 @@ To migrate a repository step by step:
 
 **Bazel** 9 with Bzlmod: add `bazel_dep(name = "rules_rolldown", version = "0.3.0")`.
 
-**Buck2:** add this repository as a cell named `rules_rolldown` and load `@rules_rolldown//:defs.bzl`.
-Building the runner needs `cargo` on the `PATH`, and tests need Node; set `[rolldown] node = /path` in
-`.buckconfig` if it is elsewhere.
+**Buck2:** add this repository as a cell named `rules_rolldown` (alongside `third_party` for Rust
+dependencies and system toolchains) and load `@rules_rolldown//:defs.bzl`. Rust targets build
+directly with `rustc`, and tests need Node; set `[rolldown] node = /path` in `.buckconfig` if it is
+elsewhere.
 
 ## Development
 
