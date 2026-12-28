@@ -89,7 +89,8 @@ rolldown_lib(
 ```
 
 - The checker is [tsrs](https://github.com/oxc-project/tsrs), a Rust port of the TypeScript 7 checker.
-  The build downloads its prebuilt binary.
+  It is built from source, separately from the runner, and only when a library asks for it.
+- Imports follow the same rules as linking, so each library and package sees its own dependencies.
 - `types` lists packages that contain only declarations, such as `@types/react`. They are never
   bundled.
 - Checks are strict. Pass a dict of `compilerOptions` to change that:
@@ -254,8 +255,8 @@ To migrate a repository step by step:
 
 **Buck2:** add this repository as a cell named `rules_rolldown` (alongside `third_party` for Rust
 dependencies and system toolchains) and load `@rules_rolldown//:defs.bzl`. Rust targets build
-directly with `rustc`, and tests need Node; set `[rolldown] node = /path` in `.buckconfig` if it is
-elsewhere.
+directly with `rustc` (1.100 or later for type checking), and tests need Node; set
+`[rolldown] node = /path` in `.buckconfig` if it is elsewhere.
 
 ## Development
 
@@ -263,15 +264,15 @@ elsewhere.
 |---|---|
 | `starlark/` | Logic shared by both build systems, using no build-system functions |
 | `bazel/`, `buck2/` | Rules for each build system |
-| `crates/graph/` | Libraries, packages, and import resolution |
+| `crates/graph/` | Libraries, packages, and import resolution, shared by the runner and the type checker |
 | `crates/runner/` | Compiling, checking, linking, serving, and testing |
+| `crates/typecheck/` | The type checker |
 | `crates/npm/` | The `rolldown-npm` tool |
 | `crates/plugins/` | Built-in plugins |
-| `typecheck/` | The pinned type checker |
 
 ```sh
 cargo test --manifest-path crates/Cargo.toml
 cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
-bazel test //...  # Also runs the type checking tests, which `cargo test` skips.
+bazel test //...
 buck2 build //examples/basic_app:app
 ```

@@ -81,7 +81,7 @@ class AdaptersTest(unittest.TestCase):
     def test_adapters_accept_same_attributes(self):
         bazel = rule_attributes("bazel/")
         buck2 = rule_attributes("buck2/")
-        bazel["_rolldown_lib"] -= {"declares_side_effects", "tsrs"}
+        bazel["_rolldown_lib"] -= {"declares_side_effects", "typechecker"}
         # Buck2 resolves the runner through a repo-level `rolldown_toolchain` instead of per-target `cli`.
         for name in ["_rolldown_lib", "_rolldown_bundle", "_rolldown_dev", "_rolldown_test"]:
             bazel[name] -= {"cli"}
