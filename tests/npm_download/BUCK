@@ -1,0 +1,39 @@
+load("//:defs.bzl", "rolldown_npm_lib", "rolldown_test")
+
+# Verifies native `ctx.actions.download_file` with both `sha256` and `size_bytes`.
+rolldown_npm_lib(
+    name = "scheduler_digest",
+    integrity = "sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==",
+    package_name = "scheduler-digest",
+    sha256 = "302995d590e3c0a11eeb40d1d0f299c1df1800135d599d85cdd5faeb614f32d6",
+    size_bytes = 10011,
+    url = "https://registry.npmjs.org/scheduler/-/scheduler-0.28.0.tgz",
+)
+
+# Verifies native `ctx.actions.download_file` when `sha256` is set without `size_bytes`.
+rolldown_npm_lib(
+    name = "scheduler_sha256_only",
+    integrity = "sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==",
+    package_name = "scheduler-sha256-only",
+    sha256 = "302995d590e3c0a11eeb40d1d0f299c1df1800135d599d85cdd5faeb614f32d6",
+    url = "https://registry.npmjs.org/scheduler/-/scheduler-0.28.0.tgz",
+)
+
+# Verifies backwards-compatible local curl fallback when `sha256` is omitted.
+rolldown_npm_lib(
+    name = "scheduler_legacy",
+    integrity = "sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==",
+    package_name = "scheduler-legacy",
+    url = "https://registry.npmjs.org/scheduler/-/scheduler-0.28.0.tgz",
+)
+
+rolldown_test(
+    name = "download_file_test",
+    srcs = ["download.test.ts"],
+    env = "node",
+    deps = [
+        ":scheduler_digest",
+        ":scheduler_legacy",
+        ":scheduler_sha256_only",
+    ],
+)

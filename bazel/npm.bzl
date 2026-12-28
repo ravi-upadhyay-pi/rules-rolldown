@@ -108,7 +108,15 @@ _npm_package_set = rule(
     attrs = {"packages": attr.label_list(providers = [NpmPackageInfo], mandatory = True)},
 )
 
-def rolldown_npm_lib(name, tarball = None, integrity = None, transitive = [], deps = [], **kwargs):
+def rolldown_npm_lib(
+        name,
+        tarball = None,
+        integrity = None,
+        sha256 = None,
+        size_bytes = None,
+        transitive = [],
+        deps = [],
+        **kwargs):
     """An npm package, from a tarball or from a directory containing a `package.json`.
 
     `rolldown-npm` generates the tarball form. Write the directory form by hand to use a vendored
@@ -118,6 +126,9 @@ def rolldown_npm_lib(name, tarball = None, integrity = None, transitive = [], de
       name: Target name, and the import name unless `package_name` is set.
       tarball: Archive downloaded from a registry.
       integrity: The archive's `sha512-…` hash.
+      sha256: Accepted for parity with Buck2; unused because repository rules download by
+        `integrity`.
+      size_bytes: Accepted for parity with Buck2; unused here.
       transitive: Labels of further packages that `deps` need. npm allows dependency cycles and
         Bazel does not, so packages list everything instead of relying on their deps' deps.
       deps: Tarball form: dict of import name to package label. Directory form: list of labels.
@@ -125,6 +136,7 @@ def rolldown_npm_lib(name, tarball = None, integrity = None, transitive = [], de
         `package_json` and `srcs`, and accepts `exports` (subpath to file) for entries whose
         `package.json` target is not checked in.
     """
+    _ = (sha256, size_bytes)
     if not tarball:
         _npm_directory(name = name, deps = deps, **kwargs)
         return

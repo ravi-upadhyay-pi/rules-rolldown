@@ -21,6 +21,12 @@ pub struct Package {
     pub name: String,
     pub version: String,
     pub integrity: String,
+    /// Lowercase hex SHA-256 of the tarball, for Buck2's native `download_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// Compressed tarball size in bytes, enabling REAPI cache lookup without downloading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
     /// Tarball URL; `file:` paths are relative to the file holding this list.
     pub url: String,
     /// Import name to package key, including peer dependencies.

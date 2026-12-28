@@ -1,10 +1,15 @@
 //! `rolldown-npm add` resolves like npm, from a registry saved on disk.
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use rolldown_npm::add::add;
-use rolldown_npm::packages::Packages;
+use rolldown_npm::digest;
+use rolldown_npm::packages::{Names, Package, Packages};
 use rolldown_npm::registry::Registry;
 use rolldown_npm::store;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256, Sha512};
+use std::cell::RefCell;
 use std::fs;
 use tempfile::{TempDir, tempdir};
 
@@ -178,4 +183,164 @@ fn write_removes_packages_that_are_gone() {
     assert!(!directory.path().join("react").exists());
     assert!(directory.path().join("ms/BUCK").exists());
     assert!(directory.path().join("scheduler/0.27.0/BUILD.bazel").exists());
+}
+
+#[test]
+fn write_emits_sha256_and_size_bytes_in_buck_for_http_packages() {
+    // Arrange: a store with one HTTP package carrying sha256 + size_bytes and one legacy package.
+    let mut packages = Packages::default();
+    let sha256 = "a".repeat(64);
+    packages.packages.insert(
+        "ms@2.1.3".into(),
+        Package {
+            name: "ms".into(),
+            version: "2.1.3".into(),
+            integrity: "sha512-abc".into(),
+            sha256: Some(sha256.clone()),
+            size_bytes: Some(1234),
+            url: "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz".into(),
+            deps: Names::new(),
+            peers: Names::new(),
+        },
+    );
+    packages.packages.insert(
+        "legacy@1.0.0".into(),
+        Package {
+            name: "legacy".into(),
+            version: "1.0.0".into(),
+            integrity: "sha512-def".into(),
+            sha256: None,
+            size_bytes: None,
+            url: "https://registry.npmjs.org/legacy/-/legacy-1.0.0.tgz".into(),
+            deps: Names::new(),
+            peers: Names::new(),
+        },
+    );
+    let directory = tempdir().unwrap();
+
+    // Act: write the store.
+    store::write(directory.path(), "//npm", &packages).unwrap();
+
+    // Assert: Buck2 emits sha256 + size_bytes only when set; Bazel BUILD.bazel never emits them.
+    let buck = fs::read_to_string(directory.path().join("ms/2.1.3/BUCK")).unwrap();
+    assert!(buck.contains(&format!("    sha256 = \"{sha256}\",\n")), "{buck}");
+    assert!(buck.contains("    size_bytes = 1234,\n"), "{buck}");
+    assert!(
+        buck.contains("    url = \"https://registry.npmjs.org/ms/-/ms-2.1.3.tgz\",\n"),
+        "{buck}"
+    );
+    let bazel = fs::read_to_string(directory.path().join("ms/2.1.3/BUILD.bazel")).unwrap();
+    assert!(!bazel.contains("sha256"), "{bazel}");
+    assert!(!bazel.contains("size_bytes"), "{bazel}");
+    let legacy_buck = fs::read_to_string(directory.path().join("legacy/1.0.0/BUCK")).unwrap();
+    assert!(!legacy_buck.contains("sha256"), "{legacy_buck}");
+    assert!(!legacy_buck.contains("size_bytes"), "{legacy_buck}");
+}
+
+#[test]
+fn populate_computes_verifies_and_reuses_http_digests() {
+    // Arrange: one cached HTTP package, one new HTTP package, and one local `file:` package.
+    let cached_bytes = b"cached-tarball";
+    let fresh_bytes = b"fresh-tarball-bytes";
+    let sri = |bytes: &[u8]| format!("sha512-{}", BASE64_STANDARD.encode(Sha512::digest(bytes)));
+    let hex256 = |bytes: &[u8]| {
+        Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    };
+    let mut existing = Packages::default();
+    existing.packages.insert(
+        "cached@1.0.0".into(),
+        Package {
+            name: "cached".into(),
+            version: "1.0.0".into(),
+            integrity: sri(cached_bytes),
+            sha256: Some(hex256(cached_bytes)),
+            size_bytes: Some(cached_bytes.len() as u64),
+            url: "https://registry.npmjs.org/cached/-/cached-1.0.0.tgz".into(),
+            deps: Names::new(),
+            peers: Names::new(),
+        },
+    );
+    let mut packages = Packages::default();
+    packages.packages.insert(
+        "cached@1.0.0".into(),
+        Package {
+            name: "cached".into(),
+            version: "1.0.0".into(),
+            integrity: sri(cached_bytes),
+            sha256: None,
+            size_bytes: None,
+            url: "https://registry.npmjs.org/cached/-/cached-1.0.0.tgz".into(),
+            deps: Names::new(),
+            peers: Names::new(),
+        },
+    );
+    packages.packages.insert(
+        "fresh@2.0.0".into(),
+        Package {
+            name: "fresh".into(),
+            version: "2.0.0".into(),
+            integrity: sri(fresh_bytes),
+            sha256: None,
+            size_bytes: None,
+            url: "https://registry.npmjs.org/fresh/-/fresh-2.0.0.tgz".into(),
+            deps: Names::new(),
+            peers: Names::new(),
+        },
+    );
+    packages.packages.insert(
+        "local@1.0.0".into(),
+        Package {
+            name: "local".into(),
+            version: "1.0.0".into(),
+            integrity: "sha512-unused".into(),
+            sha256: None,
+            size_bytes: None,
+            url: "file:registry/local-1.0.0.tgz".into(),
+            deps: Names::new(),
+            peers: Names::new(),
+        },
+    );
+    let fetched = RefCell::new(Vec::new());
+
+    // Act: populate digests against the fake fetcher.
+    digest::populate(&mut packages, Some(&existing), &|url| {
+        fetched.borrow_mut().push(url.to_string());
+        Ok(fresh_bytes.to_vec())
+    })
+    .unwrap();
+
+    // Assert: only `fresh` was fetched; `cached` was reused and `local` was untouched.
+    assert_eq!(*fetched.borrow(), vec!["https://registry.npmjs.org/fresh/-/fresh-2.0.0.tgz"]);
+    assert_eq!(packages.packages["cached@1.0.0"].sha256, Some(hex256(cached_bytes)));
+    assert_eq!(packages.packages["cached@1.0.0"].size_bytes, Some(cached_bytes.len() as u64));
+    assert_eq!(packages.packages["fresh@2.0.0"].sha256, Some(hex256(fresh_bytes)));
+    assert_eq!(packages.packages["fresh@2.0.0"].size_bytes, Some(fresh_bytes.len() as u64));
+    assert_eq!(packages.packages["local@1.0.0"].sha256, None);
+    assert_eq!(packages.packages["local@1.0.0"].size_bytes, None);
+}
+
+#[test]
+fn populate_integrity_mismatch_fails() {
+    // Arrange: an HTTP package whose downloaded bytes do not match its integrity hash.
+    let mut packages = Packages::default();
+    packages.packages.insert(
+        "bad@1.0.0".into(),
+        Package {
+            name: "bad".into(),
+            version: "1.0.0".into(),
+            integrity: format!("sha512-{}", BASE64_STANDARD.encode(Sha512::digest(b"expected"))),
+            sha256: None,
+            size_bytes: None,
+            url: "https://registry.npmjs.org/bad/-/bad-1.0.0.tgz".into(),
+            deps: Names::new(),
+            peers: Names::new(),
+        },
+    );
+
+    // Act: populate with tampered bytes.
+    let error = digest::populate(&mut packages, None, &|_| Ok(b"tampered".to_vec())).unwrap_err();
+
+    // Assert: verification fails before recording a digest.
+    assert!(format!("{error:#}").contains("integrity mismatch"), "{error:#}");
+    assert_eq!(packages.packages["bad@1.0.0"].sha256, None);
 }
