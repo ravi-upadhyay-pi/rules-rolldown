@@ -55,13 +55,28 @@ _NPM_DEV_DEPS = [
 ]
 
 rust_library(
+    name = "graph",
+    srcs = glob(["graph/src/**/*.rs"]),
+    crate = "library_graph",
+    crate_root = "graph/src/lib.rs",
+    edition = "2024",
+    visibility = ["PUBLIC"],
+    deps = [
+        "third_party//rust:anyhow",
+        "third_party//rust:clap",
+        "third_party//rust:serde",
+        "third_party//rust:serde_json",
+    ],
+)
+
+rust_library(
     name = "runner_lib",
     srcs = glob(["runner/src/**/*.rs"]),
     crate = "rules_rolldown",
     crate_root = "runner/src/lib.rs",
     edition = "2024",
     visibility = ["PUBLIC"],
-    deps = _RUNNER_DEPS,
+    deps = [":graph"] + _RUNNER_DEPS,
 )
 
 rust_library(
