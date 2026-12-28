@@ -263,6 +263,7 @@ hermetic Rust toolchain automatically; set `[rolldown] node = third_party//node:
 |---|---|
 | `starlark/` | Logic shared by both build systems, using no build-system functions |
 | `bazel/`, `buck2/` | Rules for each build system |
+| `crates/graph/` | Libraries, packages, and import resolution |
 | `crates/runner/` | Compiling, checking, linking, serving, and testing |
 | `crates/npm/` | The `rolldown-npm` tool |
 | `crates/plugins/` | Built-in plugins |

@@ -7,7 +7,7 @@ rust_library(
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],
-    deps = all_crate_deps(normal = True),
+    deps = ["//crates/graph:library_graph"] + all_crate_deps(normal = True),
 )
 
 # Builds small projects and runs their bundles; shared with the npm tests.

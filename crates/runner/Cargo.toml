@@ -11,6 +11,7 @@ base64.workspace = true
 clap.workspace = true
 fast-glob.workspace = true
 flate2.workspace = true
+library_graph.workspace = true
 lightningcss.workspace = true
 oxc_diagnostics.workspace = true
 nodejs-built-in-modules.workspace = true
