@@ -11,7 +11,7 @@ prelude = bundled
 
 [external_cell_third_party]
 git_origin = https://github.com/ravi-upadhyay-pi/third-party.git
-commit_hash = 09c1834fced621789f13215cd70715294c979f38
+commit_hash = 5b4f4e7a570fa81ea09987e0897aa033b9c65841
 
 # The Buck2 prelude refers to these names.
 [cell_aliases]
@@ -21,7 +21,7 @@ fbcode = none
 fbsource = none
 fbcode_macros = none
 buck = none
-# Route prelude's `toolchains//...` lookups to the shared system toolchains in `third_party`.
+# Route prelude's `toolchains//...` lookups to the shared toolchains in `third_party`.
 toolchains = third_party
 
 [parser]
@@ -33,6 +33,8 @@ execution_platforms = prelude//platforms:default
 [rolldown]
 # Only read when this repository is the root cell; downstream workspaces default to `//buck2:rolldown`.
 toolchain = //examples/basic_app:toolchain
+# Use the hermetic Node.js binary from `third_party` for `node` and `happy-dom` tests.
+node = third_party//node:node
 
 [project]
 ignore = bazel-bin, bazel-out, bazel-rules-rolldown, bazel-testlogs, crates/target

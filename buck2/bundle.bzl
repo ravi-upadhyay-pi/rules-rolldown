@@ -177,11 +177,16 @@ def _rolldown_test_impl(ctx):
         ),
         allow_cache_upload = False,
     )
+    toolchain = ctx.attrs._toolchain[RolldownToolchainInfo]
     command = cmd_args(
-        ctx.attrs._toolchain[RolldownToolchainInfo].runner,
-        ["test", "--env", ctx.attrs.env, "--node", ctx.attrs._node, "--bundle"],
+        toolchain.runner,
+        ["test", "--env", ctx.attrs.env, "--bundle"],
         bundle,
     )
+    # Only attach `--node` for Node-backed test environments so browser tests and non-test
+    # builds never download or materialize a hermetic Node.js binary.
+    if ctx.attrs.env != "browser":
+        command.add("--node", toolchain.node)
     if ctx.attrs.env == "happy-dom":
         dom = ctx.attrs._dom[DefaultInfo].default_outputs[0]
         command.add("--dom", cmd_args(dom, format = "{}/happy_dom.mjs"))
@@ -208,7 +213,6 @@ _rolldown_test = rule(
         "force_raw": attrs.bool(default = False),
         "_toolchain": rolldown_toolchain_dep(),
         "_dom": attrs.exec_dep(default = "//bazel/happy_dom:happy_dom"),
-        "_node": attrs.string(default = read_root_config("rolldown", "node", "node")),
     },
 )
 

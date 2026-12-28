@@ -256,9 +256,9 @@ To migrate a repository step by step:
 **Bazel** 9 with Bzlmod: add `bazel_dep(name = "rules_rolldown", version = "0.3.0")`.
 
 **Buck2:** add this repository as a cell named `rules_rolldown` (alongside `third_party` for Rust
-dependencies and system toolchains) and load `@rules_rolldown//:defs.bzl`. Rust targets build
-directly with `rustc` (1.100 or later for type checking), and tests need Node; set
-`[rolldown] node = /path` in `.buckconfig` if it is elsewhere.
+dependencies and shared toolchains) and load `@rules_rolldown//:defs.bzl`. `third_party` supplies a
+hermetic Rust toolchain automatically; set `[rolldown] node = third_party//node:node` (or a host
+`/path/to/node`) in `.buckconfig` to run Node and `happy-dom` tests hermetically.
 
 ## Development
 

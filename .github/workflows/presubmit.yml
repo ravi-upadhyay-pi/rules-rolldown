@@ -8,13 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install Rust
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal
-          rustup default 1.101.0
+      # Install Buck2 and configure localhost REAPI caching; Rust and Node come hermetically from `third_party`.
       - uses: ravi-upadhyay-pi/setup-ci/buck2@main
         with:
           cache-key-prefix: rules-rolldown-buck2
