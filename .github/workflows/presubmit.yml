@@ -4,47 +4,8 @@ on:
   push:
     branches: [main]
 jobs:
-  buck2:
+  range-probe:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install Rust
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal
-          rustup default 1.101.0
-      - name: Setup Buck2 (per-artifact GHA Cache v2 proxy)
-        uses: ravi-upadhyay-pi/setup-ci/buck2@exp/per-artifact-gha-cache
-        with:
-          cache-backend: gha-proxy
-          cache-key-prefix: exp-bench
-          save-cache: always
-          max-cache-gb: '2'
-          proxy-max-concurrency: '16'
-          proxy-max-retries: '5'
-          bazel-remote-num-uploaders: '100'
-      - name: Buck2 build
-        env:
-          ROLLDOWN_BROWSER: google-chrome
-        run: |
-          t0=$(date +%s)
-          buck2 build //...
-          t1=$(date +%s)
-          echo "BENCH_TIMING buck2_build_seconds=$((t1 - t0))"
-      - name: Buck2 test
-        env:
-          ROLLDOWN_BROWSER: google-chrome
-        run: |
-          t0=$(date +%s)
-          buck2 test //...
-          t1=$(date +%s)
-          echo "BENCH_TIMING buck2_test_seconds=$((t1 - t0))"
-      - name: Drain proxy uploads and print telemetry
-        if: always()
-        run: |
-          t0=$(date +%s)
-          /tmp/drain_proxy.sh
-          t1=$(date +%s)
-          echo "BENCH_TIMING drain_seconds=$((t1 - t0))"
+      - name: Probe GHA Cache v2 Azure Blob Range support
+        uses: ravi-upadhyay-pi/setup-ci/range-probe@exp/per-artifact-gha-cache
