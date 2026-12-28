@@ -28,19 +28,26 @@ PLUGIN_ATTRS = {
     "plugin_input_keys": attr.string_list(),
 }
 
-def plugin_kwargs(plugins):
-    """Attributes for `PLUGIN_ATTRS`."""
+# Parallel attribute set (`bundle_plugins`, `bundle_plugin_inputs`, `bundle_plugin_input_keys`)
+# for rules like `rolldown_test` that compile own sources and also link a bundle.
+BUNDLE_PLUGIN_ATTRS = {"bundle_" + name: value for name, value in PLUGIN_ATTRS.items()}
+
+def plugin_kwargs(plugins, prefix = ""):
+    """Attributes for `PLUGIN_ATTRS`, or for `BUNDLE_PLUGIN_ATTRS` with the prefix `bundle_`."""
     lowered = lower_plugins(plugins)
     return {
-        "plugins": json.encode(lowered.uses),
-        "plugin_inputs": lowered.input_labels,
-        "plugin_input_keys": lowered.input_keys,
+        prefix + "plugins": json.encode(lowered.uses),
+        prefix + "plugin_inputs": lowered.input_labels,
+        prefix + "plugin_input_keys": lowered.input_keys,
     }
 
-def bound_plugins(ctx):
+def bound_plugins(ctx, prefix = ""):
     """Plugin uses with their input files filled in."""
-    paths = [file.path for file in ctx.files.plugin_inputs]
-    return bind_plugin_inputs(json.decode(ctx.attr.plugins), ctx.attr.plugin_input_keys, paths)
+    return bind_plugin_inputs(
+        json.decode(getattr(ctx.attr, prefix + "plugins")),
+        getattr(ctx.attr, prefix + "plugin_input_keys"),
+        [file.path for file in getattr(ctx.files, prefix + "plugin_inputs")],
+    )
 
 def link_info(deps, spec, own_files, compiled, types = []):
     """Provider for a library, given its spec and `{mode: compiled directory}`."""

@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load(
     "//bazel:defs.bzl",
     "npm_lock_test",
@@ -99,9 +99,20 @@ rust_library(
     deps = [
         "//crates/runner:rules_rolldown",
         "@crates//:anyhow",
+        "@crates//:oxc_allocator",
+        "@crates//:oxc_ast",
+        "@crates//:oxc_ast_visit",
+        "@crates//:oxc_parser",
+        "@crates//:oxc_span",
         "@crates//:serde",
         "@crates//:serde_json",
     ],
+)
+
+rust_test(
+    name = "messages_plugin_test",
+    crate = ":messages_plugin",
+    edition = "2024",
 )
 
 [
@@ -109,9 +120,9 @@ rust_library(
         name = "ui_test" + suffix,
         srcs = ["ui/button.test.tsx"],
         associates = [":ui"],
+        bundle_plugins = [plugin("messages")],
         cli = ":cli",
         force_raw = force_raw,
-        plugins = [plugin("messages")],
         deps = [
             "@npm//react",
             "@npm//react-dom",
@@ -126,10 +137,10 @@ rust_library(
 rolldown_test(
     name = "server_test",
     srcs = ["app/server.test.tsx"],
+    bundle_plugins = [plugin("messages")],
     cli = ":cli",
     env = "node",
     mode = "production",
-    plugins = [plugin("messages")],
     deps = [
         ":ui",
         "@npm//react",
@@ -141,11 +152,49 @@ rolldown_test(
 rolldown_test(
     name = "browser_test",
     srcs = ["ui/button.browser.test.tsx"],
+    bundle_plugins = [plugin("messages")],
     cli = ":cli",
     env = "browser",
-    plugins = [plugin("messages")],
     screenshot = True,
     tags = ["manual"],
+    deps = [
+        ":ui",
+        "@npm//react",
+        "@npm//react-dom",
+    ],
+)
+
+# The plugin changes the test's own source, writing translations over its `t("…")` calls.
+[
+    rolldown_test(
+        name = "translated_%s_test" % env.replace("-", "_"),
+        srcs = ["ui/translated.test.tsx"],
+        cli = ":cli",
+        env = env,
+        plugins = [plugin(
+            "messages",
+            inputs = {"translations": "ui/spanish.json"},
+        )],
+        tags = ["manual"] if env == "browser" else [],
+    )
+    for env in [
+        "node",
+        "happy-dom",
+        "browser",
+    ]
+]
+
+# Exercises both source-level `plugins` and link-level `bundle_plugins` on the same test target.
+rolldown_test(
+    name = "combined_plugins_test",
+    srcs = ["ui/combined.test.tsx"],
+    bundle_plugins = [plugin("messages")],
+    cli = ":cli",
+    env = "node",
+    plugins = [plugin(
+        "messages",
+        inputs = {"translations": "ui/spanish.json"},
+    )],
     deps = [
         ":ui",
         "@npm//react",

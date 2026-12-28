@@ -21,21 +21,28 @@ PLUGIN_ATTRS = {
     "plugin_input_keys": attrs.list(attrs.string(), default = []),
 }
 
-def plugin_kwargs(plugins):
-    """Attributes for `PLUGIN_ATTRS`."""
+# Parallel attribute set (`bundle_plugins`, `bundle_plugin_inputs`, `bundle_plugin_input_keys`)
+# for rules like `rolldown_test` that compile own sources and also link a bundle.
+BUNDLE_PLUGIN_ATTRS = {"bundle_" + name: value for name, value in PLUGIN_ATTRS.items()}
+
+def plugin_kwargs(plugins, prefix = ""):
+    """Attributes for `PLUGIN_ATTRS`, or for `BUNDLE_PLUGIN_ATTRS` with the prefix `bundle_`."""
     lowered = lower_plugins(plugins)
     return {
-        "plugins": json.encode(lowered.uses),
-        "plugin_inputs": lowered.input_labels,
-        "plugin_input_keys": lowered.input_keys,
+        prefix + "plugins": json.encode(lowered.uses),
+        prefix + "plugin_inputs": lowered.input_labels,
+        prefix + "plugin_input_keys": lowered.input_keys,
     }
 
-def bound_plugins(ctx):
-    """Plugin uses with their input files filled in."""
+def bound_plugins(ctx, prefix = ""):
+    """Plugin uses with their input file artifacts filled in.
+
+    Pass `prefix = "bundle_"` on rules that separate source-level and bundle-level plugins.
+    """
     return bind_plugin_inputs(
-        json.decode(ctx.attrs.plugins),
-        ctx.attrs.plugin_input_keys,
-        ctx.attrs.plugin_inputs,
+        json.decode(getattr(ctx.attrs, prefix + "plugins")),
+        getattr(ctx.attrs, prefix + "plugin_input_keys"),
+        getattr(ctx.attrs, prefix + "plugin_inputs"),
     )
 
 def _lower_typecheck(typecheck):
