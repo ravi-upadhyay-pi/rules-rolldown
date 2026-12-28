@@ -3,7 +3,14 @@
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("//bazel:bundle.bzl", "FORCE_RAW", "link_inputs", "run_bundle", "static_file_map")
 load("//bazel:cli.bzl", "CLI")
-load("//bazel:library.bzl", "PLUGIN_ATTRS", "bound_plugins", "link_info", "plugin_kwargs")
+load(
+    "//bazel:library.bzl",
+    "BUNDLE_PLUGIN_ATTRS",
+    "PLUGIN_ATTRS",
+    "bound_plugins",
+    "link_info",
+    "plugin_kwargs",
+)
 load("//bazel:providers.bzl", "RolldownInfo", "label_id")
 load("//starlark:core.bzl", "PLATFORMS", "bundle_spec", "library_spec", "logical_path", "test_platform")
 
@@ -23,12 +30,15 @@ def _rolldown_test_impl(ctx):
         module_types = {},
         side_effects = None,
         platforms = PLATFORMS,
-        plugins = [],
+        plugins = bound_plugins(ctx),
         bundle_imports = [],
         keep_deps = [],
     )
     raw = ctx.attr.force_raw or ctx.attr._force_raw[BuildSettingInfo].value
-    link = link_inputs(link_info(deps, library, ctx.files.srcs, {}), ctx.attr.mode, raw)
+    # Include source-plugin input files with the test library so linking can read them when
+    # transforming `srcs`; bundle-plugin inputs are passed separately below.
+    library_files = ctx.files.srcs + ctx.files.plugin_inputs
+    link = link_inputs(link_info(deps, library, library_files, {}), ctx.attr.mode, raw)
     entries = {
         "test%d" % index: struct(library = id, path = path)
         for index, path in enumerate([path for path in srcs if ".test." in path])
@@ -40,13 +50,13 @@ def _rolldown_test_impl(ctx):
         libraries = link.libraries,
         platform = platform,
         mode = ctx.attr.mode,
-        plugins = bound_plugins(ctx),
+        plugins = bound_plugins(ctx, "bundle_"),
         sourcemap = True,
         static_files = {path: file.path for path, file in static_files.items()},
         associates = [associate[RolldownInfo].id for associate in ctx.attr.associates],
         allow_node_builtins = ctx.attr.env != "browser",
     )
-    own_files = static_files.values() + ctx.files.plugin_inputs
+    own_files = static_files.values() + ctx.files.bundle_plugin_inputs
     bundle = run_bundle(ctx, spec, depset(own_files, transitive = [link.files]))
     node = ctx.toolchains["@rules_nodejs//nodejs:toolchain_type"].nodeinfo.node
     command = [
@@ -75,7 +85,7 @@ def _rolldown_test_impl(ctx):
 
 _rolldown_test = rule(
     implementation = _rolldown_test_impl,
-    attrs = PLUGIN_ATTRS | {
+    attrs = PLUGIN_ATTRS | BUNDLE_PLUGIN_ATTRS | {
         "srcs": attr.label_list(allow_files = True, mandatory = True),
         "deps": attr.label_list(providers = [RolldownInfo]),
         "associates": attr.label_list(providers = [RolldownInfo]),
@@ -93,13 +103,15 @@ _rolldown_test = rule(
     test = True,
 )
 
-def rolldown_test(name, srcs, plugins = [], tsconfig = {}, **kwargs):
+def rolldown_test(name, srcs, plugins = [], bundle_plugins = [], tsconfig = {}, **kwargs):
     """Runs each `*.test.*` file in `srcs`; other files are helpers. A test fails by throwing.
 
     Args:
       name: Target name.
       srcs: Test files and their helpers.
-      plugins: Bundle plugins that the tested libraries rely on.
+      plugins: `plugin(...)` uses that change the files in `srcs`, as in `rolldown_lib`.
+      bundle_plugins: `plugin(...)` uses that the tested libraries rely on, as in
+        `rolldown_bundle`.
       tsconfig: Same as in `rolldown_lib`.
       **kwargs: `deps`, `associates` (libraries whose private files the test may import), `env`
         (`happy-dom` for a simulated DOM, `node`, or `browser` for a real one), `screenshot` (save
@@ -110,5 +122,5 @@ def rolldown_test(name, srcs, plugins = [], tsconfig = {}, **kwargs):
         name = name,
         srcs = srcs,
         tsconfig = json.encode(tsconfig),
-        **(plugin_kwargs(plugins) | kwargs)
+        **(plugin_kwargs(plugins) | plugin_kwargs(bundle_plugins, "bundle_") | kwargs)
     )

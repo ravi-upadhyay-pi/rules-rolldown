@@ -149,9 +149,11 @@ Plugins are Rust crates with a `register` function. A
 
 - A **library plugin** (`rolldown_lib(plugins = [...])`) can provide, load, and transform modules, but
   only sees files that its library owns. The build fails if its patterns match none of them.
-- A **bundle plugin** (`rolldown_bundle(plugins = [...])`) can add virtual modules and shape output
-  files. It never loads or transforms library code. A library lists the virtual modules it expects
-  in `bundle_imports`; no other library import reaches a bundle plugin.
+  `rolldown_test(plugins = [...])` does the same for the test's own files.
+- A **bundle plugin** (`rolldown_bundle(plugins = [...])`, or `bundle_plugins` in `rolldown_test`) can
+  add virtual modules and shape output files. It never loads or transforms library code. A library
+  lists the virtual modules it expects in `bundle_imports`; no other library import reaches a bundle
+  plugin.
 - For tools that need the whole program, such as utility CSS or translations, the library side
   **collects** data from each module and the bundle side with the same name receives all of it.
 

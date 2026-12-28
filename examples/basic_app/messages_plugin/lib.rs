@@ -1,4 +1,5 @@
-//! Gathers `t("…")` calls from libraries and serves them to the bundle as `virtual:messages`.
+//! Gathers `t("…")` calls from libraries and serves them to the bundle as `virtual:messages`, or
+//! writes translations over the calls when a library names a file of them.
 
 use rules_rolldown::plugin::rolldown::{
     HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
@@ -10,18 +11,38 @@ use rules_rolldown::plugin::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
+use std::fs;
+use std::path::PathBuf;
 
 pub fn register(registry: &mut Registry) {
     registry.library::<FindMessages>("messages");
     registry.bundle::<Map<String, Value>, _>("messages", |_, collected| Messages::new(collected));
 }
 
+/// Library-side `messages` plugin: collects `t("...")` calls for the bundle and optionally
+/// rewrites them inline when `translations` is configured.
 #[derive(Deserialize)]
-struct FindMessages {}
+struct FindMessages {
+    /// JSON file of message to translation, bound via `plugin(..., inputs = ...)`.
+    translations: Option<PathBuf>,
+}
 
 impl LibraryPlugin for FindMessages {
     fn files(&self) -> Vec<String> {
         vec!["**/*.tsx".into()]
+    }
+
+    fn transform(&self, module: &mut Module) -> anyhow::Result<()> {
+        let Some(file) = &self.translations else {
+            return Ok(());
+        };
+        // Read the bound input file and inline each translated literal directly into the source.
+        let translations: Map<String, Value> = serde_json::from_str(&fs::read_to_string(file)?)?;
+        for (message, translation) in translations {
+            let call = format!("t({})", json!(message));
+            module.code = module.code.replace(&call, &translation.to_string());
+        }
+        Ok(())
     }
 
     fn collect(&self, module: &Module) -> anyhow::Result<Option<Value>> {
