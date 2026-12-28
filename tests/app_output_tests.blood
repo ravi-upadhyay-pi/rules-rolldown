@@ -1,0 +1,42 @@
+namespace app_output_runner
+
+test "check_index_html_missing_tag_reports_tag" {
+    // Arrange: HTML loads the script and title but omits the stylesheet link.
+    let page = """
+        <title>rules-rolldown example</title>
+        <script src="./app.mjs"></script>
+        """
+
+    // Act: validate the page HTML.
+    let problems = check_index_html(page)
+
+    // Assert: the missing stylesheet tag is reported.
+    assert problems.len() == 1
+    assert problems[0].contains(r#"href="./app.css""#)
+}
+
+test "extract_css_url_quoted_and_unquoted_returns_path" {
+    // Arrange: stylesheets use quoted and unquoted `url(...)` values.
+    let quoted = r#".icon { background: url("./icon-123.svg"); }"#
+    let unquoted = ".icon { background: url(./icon-456.svg); }"
+
+    // Act: extract each asset URL.
+    let first = extract_css_url(quoted)
+    let second = extract_css_url(unquoted)
+
+    // Assert: surrounding quotes are stripped cleanly.
+    assert first == .Some("./icon-123.svg")
+    assert second == .Some("./icon-456.svg")
+}
+
+test "check_app_script_dev_banner_reports_problem" {
+    // Arrange: the script contains both the expected label and the React dev banner.
+    let script = "const label = 'PRESSED'; console.info('Download the React DevTools')"
+
+    // Act: validate the bundle script.
+    let problems = check_app_script(script)
+
+    // Assert: development React is rejected.
+    assert problems.len() == 1
+    assert problems[0].contains("development React")
+}

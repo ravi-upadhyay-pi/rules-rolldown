@@ -1,0 +1,96 @@
+"""Buck2 toolchain for resolving the Rolldown runner and Node.js runtime across a repository."""
+
+RolldownToolchainInfo = provider(
+    doc = "Resolved Rolldown runner and Node.js runtime for Buck2 actions and tests.",
+    fields = [
+        "node",
+        "runner",
+    ],
+)
+
+def validate_cell_qualified_target(key, value):
+    """Returns an error string unless `value` is a cell-qualified Buck2 target (e.g. `my_app//pkg:target`)."""
+    sep = value.find("//")
+    cell = value[:sep] if sep >= 0 else ""
+    if cell.startswith("@"):
+        cell = cell[1:]
+    has_whitespace = " " in cell or "\t" in cell or "\n" in cell or "\r" in cell
+    if sep < 0 or not cell or "@" in cell or "/" in cell or ":" in cell or has_whitespace or not value[sep + 2:]:
+        return "`{}` must be a cell-qualified Buck2 target (e.g. `my_app//pkg:target` or `third_party//node:node`), got `{}`".format(key, value)
+    return None
+
+def parse_node_config(raw):
+    """Splits a `[rolldown] node` config value into `(target_dep, path_str)`.
+
+    Buck2 targets (starting with `//` or `:`, or containing `//` without a leading `/`)
+    must be cell-qualified; plain command names and POSIX paths (including paths with
+    doubled slashes such as `/usr/local//bin/node`) pass through as path strings.
+    """
+    if not raw:
+        return None, "node"
+    if raw.startswith("//") or raw.startswith(":") or (not raw.startswith("/") and "//" in raw):
+        err = validate_cell_qualified_target("[rolldown] node", raw)
+        if err:
+            fail(err)
+        return raw, ""
+    return None, raw
+
+_DEFAULT_NODE_DEP, _DEFAULT_NODE_PATH = parse_node_config(read_root_config("rolldown", "node", ""))
+
+def _resolve_node(dep_attr, path_attr):
+    """Returns the bound `RunInfo` executable target when set, otherwise a command or path string."""
+    if dep_attr != None:
+        return dep_attr[RunInfo]
+    if path_attr:
+        return path_attr
+    fail("rolldown_toolchain: one of `node` or `node_path` must be set")
+
+def _rolldown_toolchain_impl(ctx):
+    return [
+        DefaultInfo(),
+        RolldownToolchainInfo(
+            node = _resolve_node(ctx.attrs.node, ctx.attrs.node_path),
+            runner = ctx.attrs.runner[RunInfo],
+        ),
+    ]
+
+_rolldown_toolchain = rule(
+    doc = "Declares the Rolldown runner and Node.js runtime used by rules in a workspace.",
+    impl = _rolldown_toolchain_impl,
+    attrs = {
+        "node": attrs.option(attrs.exec_dep(providers = [RunInfo]), default = None),
+        "node_path": attrs.string(default = ""),
+        "runner": attrs.exec_dep(providers = [RunInfo]),
+    },
+    is_toolchain_rule = True,
+)
+
+def rolldown_toolchain(name, runner, node = None, node_path = None, **kwargs):
+    """Declares a Rolldown toolchain, falling back to `[rolldown] node` when neither node arg is set."""
+    if node != None and node_path != None:
+        fail("rolldown_toolchain: specify at most one of `node` and `node_path`")
+    if node != None:
+        resolved_node, resolved_node_path = node, ""
+    elif node_path != None:
+        resolved_node, resolved_node_path = None, node_path
+    else:
+        resolved_node, resolved_node_path = _DEFAULT_NODE_DEP, _DEFAULT_NODE_PATH
+    _rolldown_toolchain(
+        name = name,
+        runner = runner,
+        node = resolved_node,
+        node_path = resolved_node_path,
+        **kwargs
+    )
+
+def rolldown_toolchain_dep():
+    """Toolchain dependency resolved from `[rolldown] toolchain`, defaulting to the stock toolchain."""
+    configured = read_root_config("rolldown", "toolchain", "")
+    if configured:
+        err = validate_cell_qualified_target("[rolldown] toolchain", configured)
+        if err:
+            fail(err)
+    return attrs.toolchain_dep(
+        default = configured or "//buck2:rolldown",
+        providers = [RolldownToolchainInfo],
+    )

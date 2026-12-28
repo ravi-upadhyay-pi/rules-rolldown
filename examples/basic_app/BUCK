@@ -8,6 +8,7 @@ load(
     "rolldown_lib",
     "rolldown_npm_lib",
     "rolldown_test",
+    "rolldown_toolchain",
 )
 load(":npm_lock.json", lock = "value")
 
@@ -39,7 +40,6 @@ rolldown_lib(
         "ui/translate.ts",
     ],
     bundle_imports = ["virtual:messages"],
-    cli = ":cli",
     exports = {".": "ui/button.tsx"},
     module_name = "@app/ui",
     plugins = [plugin("messages")],
@@ -69,18 +69,17 @@ PLUGINS = [
 
 rolldown_bundle(
     name = "app",
-    cli = ":cli",
     entry = ":main",
     minify = True,
     plugins = PLUGINS,
     sourcemap = True,
     target = "es2020",
+    visibility = ["//tests/..."],
 )
 
 # buck2 run //examples/basic_app:dev
 rolldown_dev(
     name = "dev",
-    cli = ":cli",
     entry = ":main",
     plugins = PLUGINS,
 )
@@ -91,12 +90,18 @@ rolldown_cli(
     plugins = {"messages_plugin": "messages_plugin/lib.rs"},
 )
 
+# Repo-level toolchain wired in `.buckconfig` so all targets use `:cli` without per-target `cli =`.
+rolldown_toolchain(
+    name = "toolchain",
+    runner = ":cli",
+    visibility = ["PUBLIC"],
+)
+
 [
     rolldown_test(
         name = "ui_test" + suffix,
         srcs = ["ui/button.test.tsx"],
         associates = [":ui"],
-        cli = ":cli",
         force_raw = force_raw,
         plugins = [plugin("messages")],
         deps = [
@@ -113,7 +118,6 @@ rolldown_cli(
 rolldown_test(
     name = "server_test",
     srcs = ["app/server.test.tsx"],
-    cli = ":cli",
     env = "node",
     mode = "production",
     plugins = [plugin("messages")],
@@ -128,7 +132,6 @@ rolldown_test(
 rolldown_test(
     name = "browser_test",
     srcs = ["ui/button.browser.test.tsx"],
-    cli = ":cli",
     env = "browser",
     plugins = [plugin("messages")],
     screenshot = True,

@@ -4,11 +4,6 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(glob(["*.bzl"]))
 
-filegroup(
-    name = "sources",
-    srcs = glob(["*.bzl"]),
-)
-
 # The runner with stock plugins only, so editing a custom plugin does not rebuild other targets.
 alias(
     name = "cli",

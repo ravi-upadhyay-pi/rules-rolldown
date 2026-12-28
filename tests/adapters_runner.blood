@@ -1,0 +1,501 @@
+//! Checks that the Starlark core is portable and that both adapters offer the same rules.
+//!
+//! Usage: adapters_runner <buck2_defs.bzl> <bazel_dir> <buck2_dir> <starlark_dir>
+namespace adapters_runner
+
+const CORE_LABEL: str = "//starlark:"
+const CHECKED_RULES: [str; 6] = [
+    "_rolldown_lib",
+    "_rolldown_bundle",
+    "_rolldown_dev",
+    "_rolldown_test",
+    "_npm_directory",
+    "npm_alias",
+]
+
+/// A named Starlark file path and its UTF-8 source text.
+pub struct SourceFile {
+    pub path: str
+    pub text: str
+}
+
+/// Entry point: runs core purity, adapter export parity, and rule attribute parity checks.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+        } catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("adapters_runner: Starlark file is not valid UTF-8")
+                1
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("adapters_runner: cannot read $path: ${kind.message()}")
+                1
+            }
+        }
+    }
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: adapters_runner <buck2_defs.bzl> <bazel_dir> <buck2_dir> <starlark_dir>")
+        return 2
+    }
+    let buck2_defs = std.sys.Fs.read_text(args[0])?
+    let bazel_files = read_bzl_dir(args[1])?
+    let buck2_files = read_bzl_dir(args[2])?
+    let starlark_files = read_bzl_dir(args[3])?
+    let bazel_defs = find_file_text(bazel_files, "defs.bzl")
+    let problems: Vec<str> = []
+    if bazel_defs is .Some(defs_text) {
+        extend(mut problems, check_exports(defs_text, buck2_defs))
+    } else {
+        problems.push("missing defs.bzl in ${args[1]}")
+    }
+    if starlark_files.is_empty() {
+        problems.push("no .bzl files in ${args[3]}")
+    }
+    for file in starlark_files {
+        extend(mut problems, check_core(file.path, file.text))
+    }
+    extend(mut problems, check_rule_attributes(bazel_files, buck2_files))
+    for problem in problems {
+        std.sys.Stdio.eprintln(problem)
+    }
+    if problems.is_empty() { 0 } else { 1 }
+}
+
+/// Checks that a shared core file uses no build-system globals and loads only from `//starlark:`.
+pub fn check_core(path: str, source: str) -> Vec<str> {
+    let tokens = tokenize(source)
+    let params = parameter_positions(source, tokens)
+    let problems: Vec<str> = []
+    for index in 0..tokens.len() {
+        let token = tokens[index]
+        if !(token.kind is .Name) { continue }
+        let after_dot_or_def = index > 0 && (token_is(source, tokens, index - 1, ".") || token_is(source, tokens, index - 1, "def"))
+        if after_dot_or_def || token_is(source, tokens, index + 1, "=") || params.contains(index) { continue }
+        let name = token_text(source, token)
+        if is_build_system_name(name) {
+            problems.push("$path:${token.line}: `$name` exists in only one build system")
+        }
+        if name == "load" && token_is(source, tokens, index + 1, "(") && index + 2 < tokens.len() && tokens[index + 2].kind is .Text {
+            let label = string_content(source, tokens[index + 2])
+            if !label.starts_with(CORE_LABEL) {
+                problems.push("$path:${tokens[index + 2].line}: load `$label` is outside `$CORE_LABEL`")
+            }
+        }
+    }
+    problems
+}
+
+/// Checks that `bazel/defs.bzl` and `defs.bzl` export the same public symbols.
+pub fn check_exports(bazel_defs: str, buck2_defs: str) -> Vec<str> {
+    let bazel = exported_names(bazel_defs)
+    let buck2 = exported_names(buck2_defs)
+    diff_sets("exported rules", "bazel", bazel, "buck2", buck2)
+}
+
+/// Checks that the Bazel and Buck2 rule definitions accept the same public attributes.
+pub fn check_rule_attributes(bazel_files: [SourceFile], buck2_files: [SourceFile]) -> Vec<str> {
+    let bazel = collect_rule_attributes(bazel_files)
+    let buck2 = collect_rule_attributes(buck2_files)
+    let problems: Vec<str> = []
+    for name in CHECKED_RULES {
+        let .Some(bazel_set) = bazel.lookup(name) else {
+            problems.push("missing rule `$name` in bazel adapter")
+            continue
+        }
+        let .Some(buck2_set) = buck2.lookup(name) else {
+            problems.push("missing rule `$name` in buck2 adapter")
+            continue
+        }
+        if name == "_rolldown_lib" {
+            bazel_set.remove("declares_side_effects")
+            bazel_set.remove("tsrs")
+        }
+        // Buck2 resolves the runner through a repo-level `rolldown_toolchain` instead of per-target `cli`.
+        if name != "_npm_directory" && name != "npm_alias" {
+            bazel_set.remove("cli")
+        }
+        extend(mut problems, diff_sets("rule `$name` attrs", "bazel", bazel_set, "buck2", buck2_set))
+    }
+    problems
+}
+
+priv fn is_build_system_name(name: str) -> bool {
+    match name {
+        "Label" | "actions" | "analysis_test" | "attr" | "attrs" | "cmd_args" | "depset" | "json" | "module_extension" | "native" | "provider" | "read_config" | "read_root_config" | "repository_rule" | "rule" | "transitive_set" => true
+        _ => false
+    }
+}
+
+priv fn is_only_in_one_adapter(name: str) -> bool {
+    match name {
+        "RolldownInfo" | "npm_lock_test" | "npm_packages" | "npm_tarball_files" | "rolldown_toolchain" => true
+        _ => false
+    }
+}
+
+priv fn exported_names(source: str) -> Set<str> {
+    let tokens = tokenize(source)
+    let assignments = top_level_assignments(source, tokens)
+    let names: Set<str> = Set.new()
+    for name in assignments.keys_view() {
+        if !is_only_in_one_adapter(name) {
+            names.insert(name.clone())
+        }
+    }
+    names
+}
+
+priv fn collect_rule_attributes(files: [SourceFile]) -> Map<str, Set<str>> {
+    let rules: Map<str, Set<str>> = Map.new()
+    for file in files {
+        let tokens = tokenize(file.text)
+        let assignments = top_level_assignments(file.text, tokens)
+        for name in assignments.keys_view() {
+            let range = assignments.get(name) catch { NotFound { .. } => continue }
+            if !is_rule_call(file.text, tokens, range) { continue }
+            let .Some(attrs_range) = find_keyword_arg(file.text, tokens, range.start + 2, range.end - 1, "attrs") else { continue }
+            let keys: Set<str> = Set.new()
+            let visited: Set<str> = Set.new()
+            expand_attrs(file.text, tokens, attrs_range, assignments, mut keys, mut visited)
+            rules.insert(name.clone(), keys)
+        }
+    }
+    rules
+}
+
+priv fn is_rule_call(source: str, tokens: [Token], range: TokenRange) -> bool {
+    range.end >= range.start + 3 && token_is(source, tokens, range.start, "rule") && token_is(source, tokens, range.start + 1, "(") && token_is(source, tokens, range.end - 1, ")")
+}
+
+priv fn find_keyword_arg(source: str, tokens: [Token], start: u64, end: u64, key: str) -> Option<TokenRange> {
+    let depth: u64 = 0
+    let index = start
+    while index < end {
+        if depth == 0 && token_is(source, tokens, index, key) && index + 1 < end && token_is(source, tokens, index + 1, "=") {
+            let val_start = index + 2
+            let val_end = scan_arg_end(source, tokens, val_start, end)
+            return .Some(TokenRange { start: val_start, end: val_end })
+        }
+        depth = next_depth(source, tokens[index], depth)
+        index += 1
+    }
+    .None
+}
+
+priv fn scan_arg_end(source: str, tokens: [Token], start: u64, end: u64) -> u64 {
+    let depth: u64 = 0
+    let index = start
+    while index < end {
+        if depth == 0 && token_is(source, tokens, index, ",") { return index }
+        depth = next_depth(source, tokens[index], depth)
+        index += 1
+    }
+    end
+}
+
+priv fn expand_attrs(
+    source: str,
+    tokens: [Token],
+    range: TokenRange,
+    assignments: Map<str, TokenRange>,
+    mut keys: Set<str>,
+    mut visited: Set<str>,
+) {
+    let part_start = range.start
+    let depth: u64 = 0
+    for index in range.start..=range.end {
+        let is_split = index == range.end || (depth == 0 && token_is(source, tokens, index, "|"))
+        if is_split {
+            expand_attr_part(source, tokens, TokenRange { start: part_start, end: index }, assignments, mut keys, mut visited)
+            part_start = index + 1
+        } else if index < range.end {
+            depth = next_depth(source, tokens[index], depth)
+        }
+    }
+}
+
+priv fn expand_attr_part(
+    source: str,
+    tokens: [Token],
+    range: TokenRange,
+    assignments: Map<str, TokenRange>,
+    mut keys: Set<str>,
+    mut visited: Set<str>,
+) {
+    if range.start >= range.end { return }
+    if range.end - range.start == 1 && tokens[range.start].kind is .Name {
+        let ref_name = token_text(source, tokens[range.start])
+        if visited.contains(ref_name) { return }
+        if assignments.lookup(ref_name) is .Some(target) {
+            visited.insert(ref_name)
+            expand_attrs(source, tokens, target, assignments, mut keys, mut visited)
+        }
+        return
+    }
+    if token_is(source, tokens, range.start, "{") && token_is(source, tokens, range.end - 1, "}") {
+        collect_dict_keys(source, tokens, range.start + 1, range.end - 1, mut keys)
+    }
+}
+
+priv fn collect_dict_keys(source: str, tokens: [Token], start: u64, end: u64, mut keys: Set<str>) {
+    let depth: u64 = 0
+    let expects_key = true
+    for index in start..end {
+        if depth == 0 && expects_key && tokens[index].kind is .Text && index + 1 < end && token_is(source, tokens, index + 1, ":") {
+            let key = string_content(source, tokens[index])
+            if !key.starts_with("_") {
+                keys.insert(key)
+            }
+            expects_key = false
+        } else if depth == 0 && token_is(source, tokens, index, ",") {
+            expects_key = true
+        }
+        depth = next_depth(source, tokens[index], depth)
+    }
+}
+
+priv fn top_level_assignments(source: str, tokens: [Token]) -> Map<str, TokenRange> {
+    let assignments: Map<str, TokenRange> = Map.new()
+    let depth: u64 = 0
+    let index: u64 = 0
+    while index < tokens.len() {
+        let tok = tokens[index]
+        if depth == 0 && tok.col == 1 && tok.kind is .Name && index + 1 < tokens.len() && token_is(source, tokens, index + 1, "=") {
+            let name = token_text(source, tok)
+            let rhs_start = index + 2
+            let rhs_end = scan_statement_end(source, tokens, rhs_start)
+            assignments.insert(name, TokenRange { start: rhs_start, end: rhs_end })
+            index = rhs_end
+            continue
+        }
+        depth = next_depth(source, tok, depth)
+        index += 1
+    }
+    assignments
+}
+
+priv fn scan_statement_end(source: str, tokens: [Token], start: u64) -> u64 {
+    let depth: u64 = 0
+    let index = start
+    while index < tokens.len() {
+        let tok = tokens[index]
+        if depth == 0 && tok.col == 1 { return index }
+        depth = next_depth(source, tok, depth)
+        index += 1
+    }
+    tokens.len()
+}
+
+priv fn diff_sets(label: str, left_name: str, left: Set<str>, right_name: str, right: Set<str>) -> Vec<str> {
+    let problems: Vec<str> = []
+    let only_left: Vec<str> = []
+    for item in left.items_view() {
+        if !right.contains(item) { only_left.push(item.clone()) }
+    }
+    let only_right: Vec<str> = []
+    for item in right.items_view() {
+        if !left.contains(item) { only_right.push(item.clone()) }
+    }
+    only_left.sort()
+    only_right.sort()
+    if !only_left.is_empty() {
+        problems.push("$label: only in $left_name: ${std.text.join(only_left, ", ")}")
+    }
+    if !only_right.is_empty() {
+        problems.push("$label: only in $right_name: ${std.text.join(only_right, ", ")}")
+    }
+    problems
+}
+
+priv fn read_bzl_dir(dir: str) -> Vec<SourceFile> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<SourceFile> = []
+    let entries = std.sys.Fs.list(dir)?
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.name.ends_with(".bzl") {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+    for name in names {
+        let path = std.path.join(dir, name)
+        let text = std.sys.Fs.read_text(path)?
+        files.push(SourceFile { path, text })
+    }
+    files
+}
+
+priv fn find_file_text(files: [SourceFile], basename: str) -> Option<str> {
+    for file in files {
+        if file.path.ends_with("/$basename") || file.path == basename {
+            return .Some(file.text.clone())
+        }
+    }
+    .None
+}
+
+priv fn extend(mut target: Vec<str>, items: Vec<str>) {
+    for item in items {
+        target.push(item.clone())
+    }
+}
+
+priv fn parameter_positions(source: str, tokens: [Token]) -> Set<u64> {
+    let positions: Set<u64> = Set.new()
+    for index in 0..tokens.len() {
+        let is_def = token_is(source, tokens, index, "def")
+        if !is_def && !token_is(source, tokens, index, "lambda") { continue }
+        let position = if is_def { index + 3 } else { index + 1 }
+        let depth: u64 = 0
+        let expects_name = true
+        while position < tokens.len() {
+            let text = token_text(source, tokens[position])
+            if depth == 0 && (text == ")" || text == ":") { break }
+            depth = next_depth(source, tokens[position], depth)
+            if expects_name && tokens[position].kind is .Name { positions.insert(position) }
+            expects_name = depth == 0 && (text == "," || (expects_name && text == "*"))
+            position += 1
+        }
+    }
+    positions
+}
+
+priv fn next_depth(source: str, token: Token, depth: u64) -> u64 {
+    if !(token.kind is .Symbol) { return depth }
+    let text = token_text(source, token)
+    if text == "(" || text == "[" || text == "{" { return depth + 1 }
+    if (text == ")" || text == "]" || text == "}") && depth > 0 { return depth - 1 }
+    depth
+}
+
+@derive(Copy)
+priv enum TokenKind { Name, Text, Symbol }
+
+@derive(Copy)
+priv struct Token {
+    kind: TokenKind
+    start: u64
+    end: u64
+    line: u64
+    col: u64
+}
+
+@derive(Copy)
+priv struct TokenRange {
+    start: u64
+    end: u64
+}
+
+priv fn token_is(source: str, tokens: [Token], index: u64, text: str) -> bool {
+    index < tokens.len() && token_text(source, tokens[index]) == text
+}
+
+priv fn token_text(source: str, token: Token) -> str {
+    source[token.start..token.end].clone()
+}
+
+priv fn string_content(source: str, token: Token) -> str {
+    let raw = token_text(source, token)
+    if raw.len() >= 6 && (raw.starts_with("\"\"\"") || raw.starts_with("'''")) {
+        return raw[3..raw.len() - 3].clone()
+    }
+    if raw.len() >= 2 {
+        return raw[1..raw.len() - 1].clone()
+    }
+    raw
+}
+
+priv fn tokenize(source: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let position: u64 = 0
+    let line: u64 = 1
+    let line_start: u64 = 0
+    while position < source.len() {
+        let byte = source.byte(position)
+        if byte == '#' {
+            position = source.find_from("\n", position) ?? source.len()
+        } else if byte == '\n' {
+            position += 1
+            line += 1
+            line_start = position
+        } else if byte == ' ' || byte == '\t' || byte == '\r' {
+            position += 1
+        } else if byte == '"' || byte == '\'' {
+            let start = position
+            let tok_line = line
+            let col = start - line_start + 1
+            position = string_end(source, position)
+            for idx in start..position {
+                if source.byte(idx) == '\n' {
+                    line += 1
+                    line_start = idx + 1
+                }
+            }
+            tokens.push(Token { kind: .Text, start, end: position, line: tok_line, col })
+        } else if is_name_byte(byte) {
+            let start = position
+            let col = start - line_start + 1
+            position = name_end(source, position)
+            tokens.push(Token { kind: .Name, start, end: position, line, col })
+        } else {
+            let start = position
+            let col = start - line_start + 1
+            let next_is_equals = position + 1 < source.len() && source.byte(position + 1) == '='
+            position += if next_is_equals && is_operator_byte(byte) { 2 } else { 1 }
+            tokens.push(Token { kind: .Symbol, start, end: position, line, col })
+        }
+    }
+    tokens
+}
+
+priv fn string_end(source: str, start: u64) -> u64
+requires start < source.len()
+ensures { end => end > start && end <= source.len() }
+{
+    let quote = source.byte(start)
+    let is_triple = start + 2 < source.len() && source.byte(start + 1) == quote && source.byte(start + 2) == quote
+    let quote_len: u64 = if is_triple { 3 } else { 1 }
+    let position = start + quote_len
+    while position < source.len() {
+        if source.byte(position) == '\\' {
+            position += 2
+        } else if closes_string(source, position, quote, quote_len) {
+            return position + quote_len
+        } else {
+            position += 1
+        }
+    }
+    source.len()
+}
+
+priv fn closes_string(source: str, position: u64, quote: u8, quote_len: u64) -> bool {
+    if position + quote_len > source.len() { return false }
+    for index in position..position + quote_len {
+        if source.byte(index) != quote { return false }
+    }
+    true
+}
+
+priv fn name_end(source: str, start: u64) -> u64
+requires start <= source.len()
+ensures { end => end >= start && end <= source.len() }
+{
+    let position = start
+    while position < source.len() && is_name_byte(source.byte(position)) {
+        position += 1
+    }
+    position
+}
+
+priv fn is_name_byte(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte == '_' || byte >= 128
+}
+
+priv fn is_operator_byte(byte: u8) -> bool {
+    byte == '=' || byte == '!' || byte == '<' || byte == '>' || byte == '+' || byte == '-' || byte == '*' || byte == '/' || byte == '%' || byte == '&' || byte == '|' || byte == '^'
+}

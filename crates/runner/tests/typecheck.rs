@@ -1,5 +1,5 @@
-//! Type checks with the real compiler. Bazel runs these; with Cargo, set `TSRS` to its executable and
-//! pass `--include-ignored`.
+//! Type checks with the real compiler. Bazel and Buck2 run these; with Cargo, set `TSRS` to its
+//! executable and pass `--include-ignored`.
 
 mod common;
 
@@ -37,7 +37,7 @@ fn check(project: &Project) -> anyhow::Result<()> {
 }
 
 #[test]
-#[ignore = "needs TSRS"]
+#[cfg_attr(not(run_typecheck_tests), ignore = "needs TSRS")]
 fn typecheck_correct_use_passes() {
     // Arrange: an app using a named library through its export.
     let project = project("import { button } from '@app/ui/button';\nbutton({ label: 'go' });");
@@ -50,7 +50,7 @@ fn typecheck_correct_use_passes() {
 }
 
 #[test]
-#[ignore = "needs TSRS"]
+#[cfg_attr(not(run_typecheck_tests), ignore = "needs TSRS")]
 fn typecheck_wrong_argument_fails() {
     // Arrange: an app passing a number where the library wants text.
     let project = project("import { button } from '@app/ui/button';\nbutton({ label: 3 });");
@@ -63,7 +63,7 @@ fn typecheck_wrong_argument_fails() {
 }
 
 #[test]
-#[ignore = "needs TSRS"]
+#[cfg_attr(not(run_typecheck_tests), ignore = "needs TSRS")]
 fn typecheck_library_without_main_module_fails() {
     // Arrange: a type imported by name from a library with two modules and no `exports`.
     let mut project = project("import type { Props } from '@app/ui';\nexport type Copy = Props;");
@@ -77,7 +77,7 @@ fn typecheck_library_without_main_module_fails() {
 }
 
 #[test]
-#[ignore = "needs TSRS"]
+#[cfg_attr(not(run_typecheck_tests), ignore = "needs TSRS")]
 fn typecheck_leaves_errors_in_dependencies_to_them() {
     // Arrange: a correct app whose dependency has a type error.
     let project = project("import { button } from '@app/ui/button';\nbutton({ label: 'go' });");
@@ -91,7 +91,7 @@ fn typecheck_leaves_errors_in_dependencies_to_them() {
 }
 
 #[test]
-#[ignore = "needs TSRS"]
+#[cfg_attr(not(run_typecheck_tests), ignore = "needs TSRS")]
 fn typecheck_reads_types_packages_and_their_dependencies() {
     // Arrange: JavaScript `react`, whose types are in one package and build on another.
     let project = project("import { read } from 'react';\nconst text: string = read().color;");
@@ -135,7 +135,7 @@ fn typecheck_reads_types_packages_and_their_dependencies() {
 }
 
 #[test]
-#[ignore = "needs TSRS"]
+#[cfg_attr(not(run_typecheck_tests), ignore = "needs TSRS")]
 fn typecheck_knows_what_assets_export() {
     // Arrange: a module importing a stylesheet, an image, and JSON.
     let code = "import './a.css';\nimport classes from './b.module.css';\nimport logo from './logo.svg';\nimport data from './data.json';\nexport const all: [string, string, number] = [classes.box, logo, data.size];";
@@ -156,7 +156,7 @@ fn typecheck_knows_what_assets_export() {
 }
 
 #[test]
-#[ignore = "needs TSRS"]
+#[cfg_attr(not(run_typecheck_tests), ignore = "needs TSRS")]
 fn typecheck_options_add_to_defaults() {
     // Arrange: code that only a stricter option rejects.
     let project = project("export const first = (list: string[]): string => list[0];");

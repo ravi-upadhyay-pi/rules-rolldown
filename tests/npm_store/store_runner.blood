@@ -1,0 +1,127 @@
+//! Checks that `rolldown-npm add` reproduces the checked-in store from the saved registry.
+//!
+//! Usage: store_runner <rolldown_npm_bin> <source_npm_dir>
+namespace store_runner
+
+const STORE_REL: str = "tests/npm_store/npm"
+
+/// Entry point: copies `registry/` into a temp workspace, runs `rolldown-npm add`, and diffs outputs.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+        } catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("store_runner: store file is not valid UTF-8")
+                1
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("store_runner: io error (${kind.message()}) on $path")
+                1
+            }
+        }
+    }
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: store_runner <rolldown_npm_bin> <source_npm_dir>")
+        return 2
+    }
+    let cwd = std.sys.Fs.resolve(".")?
+    let npm_bin = abs_path(cwd, args[0])
+    let source_dir = abs_path(cwd, args[1])
+    let temp_dir = std.r#test.TempDir.with_prefix("store_test")?
+    let root = temp_dir.path()
+    defer std.r#test.TempDir.close_quiet(move temp_dir)
+    std.sys.write_text(std.path.join(root, "MODULE.bazel"), "")?
+    let registry_rel = std.path.join(STORE_REL, "registry")
+    copy_dir_deref(std.path.join(source_dir, "registry"), std.path.join(root, registry_rel))?
+    let exit_code = run_npm_add(npm_bin, root)?
+    if exit_code != 0 { return exit_code }
+    let problems = compare_stores(std.path.join(root, STORE_REL), source_dir)?
+    for problem in problems {
+        std.sys.Stdio.eprintln(problem)
+    }
+    if problems.is_empty() { 0 } else { 1 }
+}
+
+/// Compares all non-`registry` files under `generated_dir` and `expected_dir`.
+pub fn compare_stores(generated_dir: str, expected_dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let generated = collect_store_files(generated_dir)?
+    let expected = collect_store_files(expected_dir)?
+    let problems: Vec<str> = []
+    for rel in generated.keys_view() {
+        let .Some(expected_text) = expected.lookup(rel) else {
+            problems.push("unexpected generated file: $rel")
+            continue
+        }
+        let generated_text = generated.get(rel) catch { NotFound { .. } => continue }
+        if generated_text != expected_text {
+            problems.push("file contents differ: $rel")
+        }
+    }
+    for rel in expected.keys_view() {
+        if !generated.contains(rel) {
+            problems.push("missing generated file: $rel")
+        }
+    }
+    problems.sort()
+    problems
+}
+
+/// Reads every regular file under `root` outside any `registry/` path segment.
+pub fn collect_store_files(root: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Map<str, str> = Map.new()
+    walk_store(root, "", mut files)?
+    files
+}
+
+priv fn walk_store(root: str, prefix: str, mut files: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = if prefix.is_empty() { root.clone() } else { std.path.join(root, prefix) }
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.name == "registry" { continue }
+        let rel = if prefix.is_empty() { entry.name.clone() } else { std.path.join(prefix, entry.name) }
+        let full = std.path.join(root, rel)
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))?
+        if st.kind is .Dir {
+            walk_store(root, rel, mut files)?
+        } else if st.kind is .File {
+            files.insert(rel, std.sys.Fs.read_text(full)?)
+        }
+    }
+}
+
+priv fn run_npm_add(npm_bin: str, cwd: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let command = std.sys.command(npm_bin)
+    for arg in ["add", "react", "react-dom", "ms", "@demo/clock", "--dir", STORE_REL, "--registry", std.path.join(STORE_REL, "registry")] {
+        std.sys.arg(mut command, arg)
+    }
+    command.cwd = cwd.clone()
+    let output = std.sys.Process.run_status(command)?
+    if output.status is .Code(0) { return 0 }
+    if !output.stderr.is_empty() {
+        std.sys.Stdio.eprintln(output.stderr)
+    }
+    std.sys.Stdio.eprintln("rolldown-npm add failed")
+    1
+}
+
+priv fn abs_path(cwd: str, path: str) -> str {
+    if std.path.is_abs(path) { path.clone() } else { std.path.join(cwd, path) }
+}
+
+priv fn copy_dir_deref(src_dir: str, dst_dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let resolved_dir = std.sys.Fs.resolve(src_dir)?
+    std.sys.Fs.make_dir_all(dst_dir)?
+    for entry in std.sys.Fs.list(resolved_dir)? {
+        let child_src = std.path.join(resolved_dir, entry.name)
+        let child_dst = std.path.join(dst_dir, entry.name)
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(child_src))?
+        if st.kind is .Dir {
+            copy_dir_deref(child_src, child_dst)?
+        } else {
+            std.sys.Fs.copy_file(std.sys.Fs.resolve(child_src)?, child_dst)?
+        }
+    }
+}

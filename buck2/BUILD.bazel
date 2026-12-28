@@ -1,6 +1,0 @@
-# Lets Bazel tests compare the two adapters.
-filegroup(
-    name = "sources",
-    srcs = glob(["*.bzl"]),
-    visibility = ["//tests:__pkg__"],
-)

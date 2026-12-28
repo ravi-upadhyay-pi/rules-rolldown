@@ -1,6 +1,5 @@
 load(":cache_test.bzl", "action_inputs_test")
 load(":core_test.bzl", "core_test_suite")
-load(":script_test.bzl", "script_test")
 
 core_test_suite(name = "core_test")
 
@@ -40,21 +39,4 @@ action_inputs_test(
         "react",
     ],
     target_under_test = "//examples/basic_app:app",
-)
-
-script_test(
-    name = "adapters_test",
-    src = "adapters_test.py",
-    data = [
-        "//:defs.bzl",
-        "//bazel:sources",
-        "//buck2:sources",
-        "//starlark:sources",
-    ],
-)
-
-script_test(
-    name = "app_output_test",
-    src = "app_output_test.py",
-    data = ["//examples/basic_app:app"],
 )

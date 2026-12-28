@@ -63,6 +63,7 @@ or `force_raw = True` on one target.
 | `rolldown_test` | Runs `*.test.*` files. A test fails by throwing. |
 | `rolldown_npm_lib` | One npm package. |
 | `rolldown_cli` | A runner that includes your own Rust plugins. |
+| `rolldown_toolchain` | Declares the runner and Node.js runtime used by Buck2 rules across a workspace. |
 
 ### Libraries
 
@@ -154,8 +155,8 @@ Plugins are Rust crates with a `register` function. A
   **collects** data from each module and the bundle side with the same name receives all of it.
 
 Two plugins are built in: `plugin("banner", text = "…")` and `plugin("html", title = "…")`. Add
-others with `rolldown_cli(plugins = [...])` and pass the result as `cli`. Targets without plugins keep
-using the stock runner, so editing a plugin does not rebuild them.
+others with `rolldown_cli(plugins = ...)` and pass the result as `cli` in Bazel, or point
+`[rolldown] toolchain` in `.buckconfig` at a `rolldown_toolchain` in Buck2.
 
 ## npm packages
 
@@ -251,9 +252,13 @@ To migrate a repository step by step:
 
 **Bazel** 9 with Bzlmod: add `bazel_dep(name = "rules_rolldown", version = "0.3.0")`.
 
-**Buck2:** add this repository as a cell named `rules_rolldown` and load `@rules_rolldown//:defs.bzl`.
-Building the runner needs `cargo` on the `PATH`, and tests need Node; set `[rolldown] node = /path` in
-`.buckconfig` if it is elsewhere.
+**Buck2:** add this repository as a cell named `rules_rolldown` alongside `third_party` (Rust
+dependencies and shared toolchains) and `rules_blood` (with a `target_platform_detector_spec` entry),
+then load `@rules_rolldown//:defs.bzl`. All Buck2 builds using `third_party`'s Rust toolchain require
+`rules_blood` and Clang 16+ on `PATH` (or `[blood] cc = /path/to/clang`). `[rolldown] toolchain` and
+target-based `[rolldown] node` values (such as `my_app//...` or `third_party//node:node`) must be
+cell-qualified. `adapters_test`, `app_output_test`, and `store_test` run under `buck2 test //...`
+only (not `bazel test //...`).
 
 ## Development
 
