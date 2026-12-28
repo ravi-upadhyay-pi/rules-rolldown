@@ -1,8 +1,8 @@
 """The Buck2 `rolldown_bundle`, `rolldown_dev`, and `rolldown_test` rules."""
 
-load("//buck2:cli.bzl", "cli_attr")
 load("//buck2:library.bzl", "PLUGIN_ATTRS", "bound_plugins", "library_info", "plugin_kwargs")
 load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path")
+load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load("//starlark:core.bzl", "PLATFORMS", "bundle_spec", "library_spec", "test_platform")
 
 def _libraries(ctx, infos, mode, raw):
@@ -16,11 +16,12 @@ def _libraries(ctx, infos, mode, raw):
         libraries.append(library.spec | compiled | srcs)
     return libraries
 
-def _run_bundle(ctx, spec):
+def _run_bundle(ctx, spec, allow_cache_upload = None):
     out = ctx.actions.declare_output("dist", dir = True)
+    extra = {} if allow_cache_upload == None else {"allow_cache_upload": allow_cache_upload}
     ctx.actions.run(
         cmd_args(
-            ctx.attrs.cli[RunInfo],
+            ctx.attrs._toolchain[RolldownToolchainInfo].runner,
             "bundle",
             "--spec",
             ctx.actions.write_json("bundle.json", spec, with_inputs = True),
@@ -28,6 +29,7 @@ def _run_bundle(ctx, spec):
             out.as_output(),
         ),
         category = "rolldown_bundle",
+        **extra
     )
     return out
 
@@ -65,7 +67,7 @@ def _rolldown_dev_impl(ctx):
     return [
         # Building the target updates a server that is already running.
         DefaultInfo(default_outputs = [dev_json], other_outputs = [spec_file]),
-        RunInfo(args = cmd_args(ctx.attrs.cli[RunInfo], "dev", "--spec", spec_file, "--port", port)),
+        RunInfo(args = cmd_args(ctx.attrs._toolchain[RolldownToolchainInfo].runner, "dev", "--spec", spec_file, "--port", port)),
     ]
 
 _ATTRS = PLUGIN_ATTRS | {
@@ -79,7 +81,7 @@ _ATTRS = PLUGIN_ATTRS | {
     "single_file": attrs.bool(default = False),
     "strict_execution_order": attrs.bool(default = False),
     "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
-    "cli": cli_attr(),
+    "_toolchain": rolldown_toolchain_dep(),
 }
 
 _rolldown_bundle = rule(
@@ -149,23 +151,33 @@ def _rolldown_test_impl(ctx):
         for index, path in enumerate([path for path in srcs if ".test." in path])
     }
     info = library_info(ctx, library, deps)
-    bundle = _run_bundle(ctx, bundle_spec(
-        label = id,
-        entries = entries,
-        libraries = _libraries(ctx, [info], ctx.attrs.mode, ctx.attrs.force_raw),
-        platform = platform,
-        mode = ctx.attrs.mode,
-        plugins = bound_plugins(ctx),
-        sourcemap = True,
-        static_files = ctx.attrs.static_files,
-        associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates],
-        allow_node_builtins = ctx.attrs.env != "browser",
-    ))
+    # Terminal test bundles have no downstream consumers, so skip uploading them to remote cache.
+    bundle = _run_bundle(
+        ctx,
+        bundle_spec(
+            label = id,
+            entries = entries,
+            libraries = _libraries(ctx, [info], ctx.attrs.mode, ctx.attrs.force_raw),
+            platform = platform,
+            mode = ctx.attrs.mode,
+            plugins = bound_plugins(ctx),
+            sourcemap = True,
+            static_files = ctx.attrs.static_files,
+            associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates],
+            allow_node_builtins = ctx.attrs.env != "browser",
+        ),
+        allow_cache_upload = False,
+    )
+    toolchain = ctx.attrs._toolchain[RolldownToolchainInfo]
     command = cmd_args(
-        ctx.attrs.cli[RunInfo],
-        ["test", "--env", ctx.attrs.env, "--node", ctx.attrs._node, "--bundle"],
+        toolchain.runner,
+        ["test", "--env", ctx.attrs.env, "--bundle"],
         bundle,
     )
+    # Only attach `--node` for Node-backed test environments so browser tests and non-test
+    # builds never download or materialize a hermetic Node.js binary.
+    if ctx.attrs.env != "browser":
+        command.add("--node", toolchain.node)
     if ctx.attrs.env == "happy-dom":
         dom = ctx.attrs._dom[DefaultInfo].default_outputs[0]
         command.add("--dom", cmd_args(dom, format = "{}/happy_dom.mjs"))
@@ -190,9 +202,8 @@ _rolldown_test = rule(
         "mode": attrs.string(default = "development"),
         "tsconfig": attrs.string(default = "{}"),
         "force_raw": attrs.bool(default = False),
-        "cli": cli_attr(),
+        "_toolchain": rolldown_toolchain_dep(),
         "_dom": attrs.exec_dep(default = "//bazel/happy_dom:happy_dom"),
-        "_node": attrs.string(default = read_root_config("rolldown", "node", "node")),
     },
 )
 

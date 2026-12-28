@@ -1,34 +1,15 @@
 name: Presubmit
-
 on:
   pull_request:
   push:
     branches: [main]
-
 jobs:
   buck2:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Rust fmt and clippy
-        run: rustup component add rustfmt clippy
-
-      - name: Install Buck2
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zstd
-          curl -fsSL "https://github.com/facebook/buck2/releases/download/2026-12-15/buck2-x86_64-unknown-linux-gnu.zst" -o /tmp/buck2.zst
-          mkdir -p "$HOME/.local/bin"
-          zstd -d /tmp/buck2.zst -o "$HOME/.local/bin/buck2"
-          chmod +x "$HOME/.local/bin/buck2"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/buck2" --version
-
+      # Install Buck2 and configure localhost REAPI caching; Rust and Node come hermetically from `third_party`.
+      - uses: ravi-upadhyay-pi/setup-ci/buck2@main
       - name: Build and test with Buck2
         env:
           ROLLDOWN_BROWSER: google-chrome

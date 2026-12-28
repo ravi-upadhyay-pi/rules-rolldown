@@ -1,6 +1,40 @@
 # Named like the cell in other projects, so generated files load the rules the same way here.
 [cells]
 rules_rolldown = .
+third_party = third_party
+prelude = prelude
+none = none
+
+[external_cells]
+third_party = git
+prelude = bundled
+
+[external_cell_third_party]
+git_origin = https://github.com/ravi-upadhyay-pi/third-party.git
+commit_hash = 93c4ced54caa69540afb2bbe2176831dae2a38ba
+
+# The Buck2 prelude refers to these names.
+[cell_aliases]
+config = prelude
+ovr_config = prelude
+fbcode = none
+fbsource = none
+fbcode_macros = none
+buck = none
+# Route prelude's `toolchains//...` lookups to the shared toolchains in `third_party`.
+toolchains = third_party
+
+[parser]
+target_platform_detector_spec = target:rules_rolldown//...->prelude//platforms:default target:third_party//...->prelude//platforms:default
+
+[build]
+execution_platforms = prelude//platforms:default
+
+[rolldown]
+# Only read when this repository is the root cell; downstream workspaces default to `//buck2:rolldown`.
+toolchain = //examples/basic_app:toolchain
+# Use the hermetic Node.js binary from `third_party` for `node` and `happy-dom` tests.
+node = third_party//node:node
 
 [project]
 ignore = bazel-bin, bazel-out, bazel-rules-rolldown, bazel-testlogs, crates/target

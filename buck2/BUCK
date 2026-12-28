@@ -1,7 +1,8 @@
-load("//buck2:cli.bzl", "rolldown_cli")
+load("//buck2:toolchain.bzl", "rolldown_toolchain")
 
-# The runner with stock plugins only.
-rolldown_cli(
-    name = "cli",
+# Default toolchain backed by the stock runner (banner and html plugins only).
+rolldown_toolchain(
+    name = "rolldown",
+    runner = "//crates:rolldown-runner",
     visibility = ["PUBLIC"],
 )

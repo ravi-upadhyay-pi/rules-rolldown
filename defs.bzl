@@ -12,6 +12,7 @@ load(
     _rolldown_lib = "rolldown_lib",
     _rolldown_npm_lib = "rolldown_npm_lib",
     _rolldown_test = "rolldown_test",
+    _rolldown_toolchain = "rolldown_toolchain",
 )
 
 npm_alias = _npm_alias
@@ -24,3 +25,4 @@ rolldown_dev = _rolldown_dev
 rolldown_lib = _rolldown_lib
 rolldown_npm_lib = _rolldown_npm_lib
 rolldown_test = _rolldown_test
+rolldown_toolchain = _rolldown_toolchain
