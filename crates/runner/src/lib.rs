@@ -5,14 +5,14 @@ pub mod compile;
 pub mod css;
 pub mod dev;
 pub mod link;
-pub mod manifest;
 pub mod npm;
 pub mod plugin;
-pub mod resolve;
 mod serve;
 pub mod tarball;
 pub mod test_runner;
 pub mod typecheck;
+
+pub use library_graph::{manifest, resolve};
 
 use crate::manifest::{Bundle, CheckSpec, Library, Mode, read_json, write_file};
 use crate::plugin::Registry;
