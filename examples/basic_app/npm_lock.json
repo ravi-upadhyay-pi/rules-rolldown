@@ -10,6 +10,8 @@
       "name": "@types/react-dom",
       "version": "19.3.0",
       "integrity": "sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==",
+      "sha256": "0782e1cd4af4a6a030843235a48e55dc690c36f9428b0b672dc53350806dcf21",
+      "size_bytes": 8185,
       "url": "https://registry.npmjs.org/@types/react-dom/-/react-dom-19.3.0.tgz",
       "deps": {
         "@types/react": "@types/react@19.3.4"
@@ -19,6 +21,8 @@
       "name": "@types/react",
       "version": "19.3.4",
       "integrity": "sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==",
+      "sha256": "861a18d5dfde39cfa5b0c8bc184b856f17f328a51845d614e3ce784a8bedbd0a",
+      "size_bytes": 77948,
       "url": "https://registry.npmjs.org/@types/react/-/react-19.3.4.tgz",
       "deps": {
         "csstype": "csstype@3.2.4"
@@ -28,6 +32,8 @@
       "name": "csstype",
       "version": "3.2.4",
       "integrity": "sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==",
+      "sha256": "398d2fefbbc0ccab66ae4d66b0398cc936f8c4647c06b7e6d423f0d2570e45fc",
+      "size_bytes": 146990,
       "url": "https://registry.npmjs.org/csstype/-/csstype-3.2.4.tgz",
       "deps": {}
     },
@@ -35,6 +41,8 @@
       "name": "react-dom",
       "version": "19.3.1",
       "integrity": "sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==",
+      "sha256": "8b49975821eec6311e00d2b3f4b8337923253c876517388a33f9839c61ab262e",
+      "size_bytes": 1410652,
       "url": "https://registry.npmjs.org/react-dom/-/react-dom-19.3.1.tgz",
       "deps": {
         "react": "react@19.3.1",
@@ -45,6 +53,8 @@
       "name": "react",
       "version": "19.3.1",
       "integrity": "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==",
+      "sha256": "56936913918dcf1f7a6fe58784e79df54b18200a88655ce809cf5e9c4ef871aa",
+      "size_bytes": 26394,
       "url": "https://registry.npmjs.org/react/-/react-19.3.1.tgz",
       "deps": {}
     },
@@ -52,6 +62,8 @@
       "name": "scheduler",
       "version": "0.28.0",
       "integrity": "sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==",
+      "sha256": "302995d590e3c0a11eeb40d1d0f299c1df1800135d599d85cdd5faeb614f32d6",
+      "size_bytes": 10011,
       "url": "https://registry.npmjs.org/scheduler/-/scheduler-0.28.0.tgz",
       "deps": {}
     }

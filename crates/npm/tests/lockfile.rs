@@ -7,8 +7,9 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use common::{Form, Project, execute};
 use flate2::{Compression, write::GzEncoder};
+use rolldown_npm::digest;
 use rolldown_npm::lockfile;
-use rolldown_npm::packages::Packages;
+use rolldown_npm::packages::{Names, Package, Packages};
 use rules_rolldown::manifest::Mode;
 use rules_rolldown::tarball::unpack;
 use serde_json::json;
@@ -238,4 +239,56 @@ fn unpack_changed_tarball_fails() {
     // Assert: nothing is written.
     assert!(format!("{error:#}").contains("integrity mismatch"), "{error:#}");
     assert!(!directory.path().join("out").exists());
+}
+
+#[test]
+fn reuse_digests_preserves_valid_matches_and_drops_mismatches() {
+    // Arrange: an existing lockfile with one matching digest, one changed integrity, and one
+    // malformed sha256.
+    let valid_sha256 = "0123456789abcdef".repeat(4);
+    let make_package =
+        |name: &str, integrity: &str, sha256: Option<String>, size: Option<u64>| Package {
+            name: name.into(),
+            version: "1.0.0".into(),
+            integrity: integrity.into(),
+            sha256,
+            size_bytes: size,
+            url: format!("https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"),
+            deps: Names::new(),
+            peers: Names::new(),
+        };
+    let mut existing = Packages::default();
+    existing.packages.insert(
+        "same@1.0.0".into(),
+        make_package("same", "sha512-same", Some(valid_sha256.clone()), Some(42)),
+    );
+    existing.packages.insert(
+        "changed@1.0.0".into(),
+        make_package("changed", "sha512-old", Some(valid_sha256.clone()), Some(99)),
+    );
+    existing.packages.insert(
+        "malformed@1.0.0".into(),
+        make_package("malformed", "sha512-ok", Some("not-a-sha256".into()), Some(10)),
+    );
+    let mut target = Packages::default();
+    target.packages.insert("same@1.0.0".into(), make_package("same", "sha512-same", None, None));
+    target
+        .packages
+        .insert("changed@1.0.0".into(), make_package("changed", "sha512-new", None, None));
+    target
+        .packages
+        .insert("malformed@1.0.0".into(), make_package("malformed", "sha512-ok", None, None));
+
+    // Act: reuse digests and serialize to JSON.
+    digest::reuse(&mut target, &existing);
+    let rendered = target.to_json().unwrap();
+
+    // Assert: only the matching valid digest carried over and serialized.
+    assert_eq!(target.packages["same@1.0.0"].sha256, Some(valid_sha256.clone()));
+    assert_eq!(target.packages["same@1.0.0"].size_bytes, Some(42));
+    assert_eq!(target.packages["changed@1.0.0"].sha256, None);
+    assert_eq!(target.packages["changed@1.0.0"].size_bytes, None);
+    assert_eq!(target.packages["malformed@1.0.0"].sha256, None);
+    assert!(rendered.contains(&format!("\"sha256\": \"{valid_sha256}\"")), "{rendered}");
+    assert!(rendered.contains("\"size_bytes\": 42"), "{rendered}");
 }
