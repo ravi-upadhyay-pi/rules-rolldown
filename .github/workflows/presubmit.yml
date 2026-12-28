@@ -12,10 +12,17 @@ jobs:
         with:
           cache-mode: packcache
           save-cache: always
-          cache-key-prefix: exp-pc-
+          cache-key-prefix: exp-pc2-
       - name: Build and test with Buck2
         env:
           ROLLDOWN_BROWSER: google-chrome
         run: |
           buck2 build //...
           buck2 test //...
+      - name: Print cache logs on failure
+        if: failure()
+        run: |
+          echo "=== packcache.log ==="
+          cat /tmp/packcache.log || true
+          echo "=== bazel-remote.log (tail) ==="
+          tail -n 100 /tmp/bazel-remote.log || true
