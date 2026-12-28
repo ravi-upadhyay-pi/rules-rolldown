@@ -14,3 +14,4 @@ assert.equal(root.textContent, "Hello, test! PRESSED: 0");
 countPress();
 await act(async () => root.querySelector("button")!.click());
 assert.equal(root.textContent, "Hello, test! PRESSED: 2");
+// Incremental benchmark touch.
