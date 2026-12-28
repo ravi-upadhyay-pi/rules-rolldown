@@ -8,8 +8,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Install Buck2 and configure localhost REAPI caching; Rust and Node come hermetically from `third_party`.
-      - uses: ravi-upadhyay-pi/setup-ci/buck2@main
+      - uses: ravi-upadhyay-pi/setup-ci/buck2@feat/blood-packcache
+        with:
+          cache-mode: packcache
+          save-cache: always
+          cache-key-prefix: exp-pc-
       - name: Build and test with Buck2
         env:
           ROLLDOWN_BROWSER: google-chrome
