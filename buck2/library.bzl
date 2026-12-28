@@ -88,6 +88,7 @@ def _rolldown_lib_impl(ctx):
     )
     compiled = _compile(ctx, spec) if ctx.attrs.prebundle else {}
     info = library_info(ctx, spec, ctx.attrs.deps, compiled, types = ctx.attrs.types)
+    # Validation actions run when a library is built without blocking downstream compilation.
     validations = [ValidationSpec(name = "imports", validation_result = _check(ctx, spec))]
     if ctx.attrs.typecheck:
         validations.append(ValidationSpec(name = "types", validation_result = _typecheck(ctx, info)))
@@ -123,15 +124,13 @@ def _typecheck(ctx, info):
         options = json.decode(ctx.attrs.typecheck),
     )
     result = ctx.actions.declare_output("typechecked.json")
-    tsrs = ctx.attrs._tsrs[DefaultInfo].default_outputs[0]
     ctx.actions.run(
         cmd_args(
-            ctx.attrs._toolchain[RolldownToolchainInfo].runner,
-            "typecheck",
+            ctx.attrs._toolchain[RolldownToolchainInfo].typechecker,
             "--spec",
+            # `with_inputs = True` binds every source artifact and npm package directory named in
+            # `spec` as action inputs so Buck2 materializes them and hashes them into the cache key.
             ctx.actions.write_json("typecheck.json", spec, with_inputs = True),
-            "--tsrs",
-            cmd_args(tsrs, format = "{}/tsrs"),
             "--out",
             result.as_output(),
         ),
@@ -179,7 +178,6 @@ _rolldown_lib = rule(
         "bundle_imports": attrs.list(attrs.string(), default = []),
         "typecheck": attrs.string(default = ""),
         "types": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
-        "_tsrs": attrs.exec_dep(default = "//typecheck:tsrs"),
         "_toolchain": rolldown_toolchain_dep(),
     },
 )

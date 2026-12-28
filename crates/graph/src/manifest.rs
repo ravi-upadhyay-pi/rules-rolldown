@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Buck2 reads this as a passing validation; Bazel only needs the file to exist.
+pub const VALIDATION_PASSED: &str = r#"{"version": 1, "data": {"status": "success"}}"#;
+
 /// First-party sources that are imported together.
 ///
 /// `srcs` and `exports` use logical paths, which are the same whether a file is checked in,

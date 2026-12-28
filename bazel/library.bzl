@@ -138,17 +138,9 @@ def _typecheck(ctx, info):
     ctx.actions.write(spec_file, json.encode(spec))
     result = ctx.actions.declare_file(ctx.label.name + ".typechecked.json")
     ctx.actions.run(
-        executable = ctx.executable.cli,
-        arguments = [
-            "typecheck",
-            "--spec",
-            spec_file.path,
-            "--tsrs",
-            ctx.file.tsrs.path + "/tsrs",
-            "--out",
-            result.path,
-        ],
-        inputs = depset([spec_file, ctx.file.tsrs], transitive = [info.type_files]),
+        executable = ctx.executable.typechecker,
+        arguments = ["--spec", spec_file.path, "--out", result.path],
+        inputs = depset([spec_file], transitive = [info.type_files]),
         outputs = [result],
         mnemonic = "RolldownTypecheck",
         progress_message = "Checking types of %{label}",
@@ -192,8 +184,8 @@ _rolldown_lib = rule(
         "typecheck": attr.string(doc = "JSON of `compilerOptions`, or empty to skip."),
         "types": attr.label_list(providers = [RolldownInfo]),
         "cli": CLI,
-        # Set only when needed, because naming it makes Bazel download it.
-        "tsrs": attr.label(allow_single_file = True, cfg = "exec"),
+        # Set only when needed, because naming it makes Bazel download its crates.
+        "typechecker": attr.label(executable = True, cfg = "exec"),
     },
 )
 
@@ -229,6 +221,6 @@ def rolldown_lib(
         side_effects = side_effects or [],
         declares_side_effects = side_effects != None,
         typecheck = _lower_typecheck(typecheck),
-        tsrs = Label("//typecheck:tsrs") if typecheck != False else None,
+        typechecker = Label("//bazel:typechecker") if typecheck != False else None,
         **(plugin_kwargs(plugins) | kwargs)
     )

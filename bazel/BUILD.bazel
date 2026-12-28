@@ -15,6 +15,12 @@ alias(
     actual = "//crates/cli:rolldown-runner",
 )
 
+# Separate binary from `cli` so type checking does not wait on building the runner.
+alias(
+    name = "typechecker",
+    actual = "//crates/typecheck:rolldown-typecheck",
+)
+
 # Links every library from sources: `--//bazel:force_raw`.
 bool_flag(
     name = "force_raw",

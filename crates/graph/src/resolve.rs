@@ -2,7 +2,7 @@
 
 use crate::manifest::{Library, NpmPackage};
 use anyhow::{Result, bail, ensure};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Position in [`Graph::libraries`] or [`Graph::packages`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,6 +77,14 @@ impl Graph {
         self.owners.get(path).copied()
     }
 
+    /// Import name to id of what `node` depends on.
+    pub fn deps(&self, node: Node) -> &BTreeMap<String, String> {
+        match node {
+            Node::Library(library) => &self.libraries[library].deps,
+            Node::Package(package) => &self.packages[package].deps,
+        }
+    }
+
     /// Id of the library or package that `target` belongs to.
     pub fn target_id(&self, target: &Target) -> &str {
         match target {
@@ -95,15 +103,13 @@ impl Graph {
 
     /// Resolves an import by name, which is one of the importer's deps or the importer itself.
     pub fn resolve_name(&self, importer: Node, specifier: &str) -> Result<Option<Target>> {
-        let (own_name, deps) = match importer {
-            Node::Library(library) => {
-                (&self.libraries[library].name, &self.libraries[library].deps)
-            }
-            Node::Package(package) => (&self.packages[package].name, &self.packages[package].deps),
+        let own_name = match importer {
+            Node::Library(library) => &self.libraries[library].name,
+            Node::Package(package) => &self.packages[package].name,
         };
         let (name, subpath) = split_specifier(specifier);
         let itself = (name == own_name).then_some(importer);
-        let target = deps.get(name).and_then(|id| self.node(id)).or(itself);
+        let target = self.deps(importer).get(name).and_then(|id| self.node(id)).or(itself);
         target.map(|target| self.resolve_export(target, subpath, specifier)).transpose()
     }
 
@@ -120,6 +126,8 @@ impl Graph {
         }
     }
 
+    /// Resolves a relative import from `path`, enforcing that cross-library targets are declared
+    /// in `deps` and either publicly exported or listed in `associates`.
     fn resolve_relative(
         &self,
         importer: usize,
