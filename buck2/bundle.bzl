@@ -1,6 +1,13 @@
 """The Buck2 `rolldown_bundle`, `rolldown_dev`, and `rolldown_test` rules."""
 
-load("//buck2:library.bzl", "PLUGIN_ATTRS", "bound_plugins", "library_info", "plugin_kwargs")
+load(
+    "//buck2:library.bzl",
+    "BUNDLE_PLUGIN_ATTRS",
+    "PLUGIN_ATTRS",
+    "bound_plugins",
+    "library_info",
+    "plugin_kwargs",
+)
 load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path")
 load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load("//starlark:core.bzl", "PLATFORMS", "bundle_spec", "library_spec", "test_platform")
@@ -142,7 +149,8 @@ def _rolldown_test_impl(ctx):
         module_types = {},
         side_effects = None,
         platforms = PLATFORMS,
-        plugins = [],
+        # Apply `plugins` to the synthetic test library so transforms run on the test's own `srcs`.
+        plugins = bound_plugins(ctx),
         bundle_imports = [],
         keep_deps = [],
     )
@@ -160,7 +168,8 @@ def _rolldown_test_impl(ctx):
             libraries = _libraries(ctx, [info], ctx.attrs.mode, ctx.attrs.force_raw),
             platform = platform,
             mode = ctx.attrs.mode,
-            plugins = bound_plugins(ctx),
+            # Attach `bundle_plugins` only to the final link for virtual modules and output shaping.
+            plugins = bound_plugins(ctx, "bundle_"),
             sourcemap = True,
             static_files = ctx.attrs.static_files,
             associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates],
@@ -187,7 +196,7 @@ def _rolldown_test_impl(ctx):
 
 _rolldown_test = rule(
     impl = _rolldown_test_impl,
-    attrs = PLUGIN_ATTRS | {
+    attrs = PLUGIN_ATTRS | BUNDLE_PLUGIN_ATTRS | {
         "srcs": attrs.list(attrs.source()),
         "deps": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
         "associates": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
@@ -203,12 +212,23 @@ _rolldown_test = rule(
     },
 )
 
-def rolldown_test(name, srcs, plugins = [], tsconfig = {}, force_raw = False, **kwargs):
-    """Same arguments as the Bazel rule of this name."""
+def rolldown_test(
+        name,
+        srcs,
+        plugins = [],
+        bundle_plugins = [],
+        tsconfig = {},
+        force_raw = False,
+        **kwargs):
+    """Runs each `*.test.*` file in `srcs` after linking them into a test bundle.
+
+    `plugins` transform the test's own `srcs` (like `rolldown_lib`); `bundle_plugins` attach to
+    the test bundle link for virtual modules and output hooks (like `rolldown_bundle`).
+    """
     _rolldown_test(
         name = name,
         srcs = srcs,
         tsconfig = json.encode(tsconfig),
         force_raw = force_raw or _force_raw(),
-        **(plugin_kwargs(plugins) | kwargs)
+        **(plugin_kwargs(plugins) | plugin_kwargs(bundle_plugins, "bundle_") | kwargs)
     )
