@@ -10,11 +10,11 @@ pub mod plugin;
 mod serve;
 pub mod tarball;
 pub mod test_runner;
-pub mod typecheck;
 
+// Re-export the shared graph crate so downstream callers and plugins keep their import paths.
 pub use library_graph::{manifest, resolve};
 
-use crate::manifest::{Bundle, CheckSpec, Library, Mode, read_json, write_file};
+use crate::manifest::{Bundle, CheckSpec, Library, Mode, VALIDATION_PASSED, read_json, write_file};
 use crate::plugin::Registry;
 use crate::test_runner::TestArgs;
 use anyhow::Result;
@@ -44,16 +44,6 @@ enum Command {
         spec: PathBuf,
         #[arg(long, value_enum)]
         mode: Mode,
-        #[arg(long)]
-        out: PathBuf,
-    },
-    /// Reports type errors in a library.
-    Typecheck {
-        #[arg(long)]
-        spec: PathBuf,
-        /// The tsrs executable.
-        #[arg(long)]
-        tsrs: PathBuf,
         #[arg(long)]
         out: PathBuf,
     },
@@ -102,9 +92,6 @@ pub fn main(register: &[fn(&mut Registry)]) -> ExitCode {
     }
 }
 
-/// Buck2 reads this as a passing validation; Bazel only needs the file to exist.
-const VALIDATION_PASSED: &str = r#"{"version": 1, "data": {"status": "success"}}"#;
-
 fn run(command: Command, registry: &Registry) -> Result<()> {
     let root = env::current_dir()?;
     match command {
@@ -116,10 +103,6 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
             let library: Library = read_json(&spec)?;
             let compiled = compile::compile_library(&root, &library, mode, registry)?;
             compile::write_compiled(&compiled, &out)
-        }
-        Command::Typecheck { spec, tsrs, out } => {
-            typecheck::typecheck(&root, read_json(&spec)?, &tsrs)?;
-            write_file(&out, VALIDATION_PASSED)
         }
         Command::Bundle { spec, out } => {
             let bundle: Bundle = read_json(&spec)?;

@@ -113,7 +113,7 @@ pub fn check_rule_attributes(bazel_files: [SourceFile], buck2_files: [SourceFile
         }
         if name == "_rolldown_lib" {
             bazel_set.remove("declares_side_effects")
-            bazel_set.remove("tsrs")
+            bazel_set.remove("typechecker")
         }
         // Buck2 resolves the runner through a repo-level `rolldown_toolchain` instead of per-target `cli`.
         if name != "_npm_directory" && name != "npm_alias" {

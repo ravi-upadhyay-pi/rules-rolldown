@@ -1,4 +1,4 @@
-//! JSON contracts written by the Bazel and Buck2 adapters and read by the runner.
+//! JSON contracts written by the Bazel and Buck2 adapters and read by the runner and type checker.
 
 use anyhow::{Context, Result};
 use clap::ValueEnum;
@@ -8,6 +8,9 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Buck2 reads this as a passing validation; Bazel only needs the file to exist.
+pub const VALIDATION_PASSED: &str = r#"{"version": 1, "data": {"status": "success"}}"#;
 
 /// First-party sources that are imported together.
 ///
@@ -26,6 +29,8 @@ pub struct Library {
     pub exports: Option<BTreeMap<String, String>>,
     /// Import name to library or package id. Unnamed libraries are keyed by their id.
     pub deps: BTreeMap<String, String>,
+    /// Import name to id of packages that only provide types, such as `@types/react`.
+    pub types: BTreeMap<String, String>,
     pub define: BTreeMap<String, String>,
     pub tsconfig: TsConfig,
     /// File extension to loader name, overriding [`Loader::for_path`].
@@ -133,8 +138,6 @@ pub struct TypecheckSpec {
     pub library: String,
     pub libraries: Vec<Library>,
     pub packages: Vec<NpmPackage>,
-    /// Import name to id of packages that only provide types, such as `@types/react`.
-    pub types: BTreeMap<String, String>,
     /// `compilerOptions` added to the defaults.
     pub options: Map<String, Value>,
 }

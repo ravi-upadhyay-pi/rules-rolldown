@@ -54,6 +54,18 @@ _NPM_DEV_DEPS = [
     "third_party//rust/tempfile/3.27.0:tempfile",
 ]
 
+_TYPECHECK_DEPS = [
+    ":graph",
+    "third_party//rust/anyhow/1.0.105:anyhow",
+    "third_party//rust/clap/4.6.10:clap",
+    "third_party//rust/serde_json/1.0.157:serde_json",
+    "third_party//rust/tsrs_compiler/7.1.0:tsrs_compiler",
+    "third_party//rust/tsrs_core/7.1.0:tsrs_core",
+    "third_party//rust/tsrs_module/7.1.0:tsrs_module",
+    "third_party//rust/tsrs_tsoptions/7.1.0:tsrs_tsoptions",
+    "third_party//rust/tsrs_vfs/7.1.0:tsrs_vfs",
+]
+
 rust_library(
     name = "graph",
     srcs = glob(["graph/src/**/*.rs"]),
@@ -141,6 +153,54 @@ rust_binary(
     deps = [":npm_lib"] + _NPM_DEPS,
 )
 
+# Built separately from `rolldown-runner` so type checking does not wait on bundling crates.
+rust_library(
+    name = "typecheck_lib",
+    srcs = glob(
+        ["typecheck/src/*.rs"],
+        exclude = ["typecheck/src/main.rs"],
+    ),
+    crate = "rolldown_typecheck",
+    crate_root = "typecheck/src/lib.rs",
+    edition = "2024",
+    visibility = ["PUBLIC"],
+    deps = _TYPECHECK_DEPS,
+)
+
+rust_binary(
+    name = "rolldown-typecheck",
+    srcs = ["typecheck/src/main.rs"],
+    crate_root = "typecheck/src/main.rs",
+    edition = "2024",
+    visibility = ["PUBLIC"],
+    deps = [":typecheck_lib"],
+)
+
+rust_test(
+    name = "typecheck_unit_test",
+    srcs = glob(
+        ["typecheck/src/*.rs"],
+        exclude = ["typecheck/src/main.rs"],
+    ),
+    crate = "rolldown_typecheck",
+    crate_root = "typecheck/src/lib.rs",
+    edition = "2024",
+    deps = [
+        "third_party//rust/tempfile/3.27.0:tempfile",
+    ] + _TYPECHECK_DEPS,
+)
+
+rust_test(
+    name = "typecheck_test",
+    srcs = ["typecheck/tests/typecheck.rs"],
+    crate_root = "typecheck/tests/typecheck.rs",
+    edition = "2024",
+    deps = [
+        ":typecheck_lib",
+        "third_party//rust/tempfile/3.27.0:tempfile",
+    ] + _TYPECHECK_DEPS,
+)
+
 [
     rust_test(
         name = "runner_%s_test" % name,
@@ -163,22 +223,6 @@ rust_binary(
         "static_files",
     ]
 ]
-
-rust_test(
-    name = "runner_typecheck_test",
-    srcs = [
-        "runner/tests/common/mod.rs",
-        "runner/tests/typecheck.rs",
-    ],
-    crate_root = "runner/tests/typecheck.rs",
-    edition = "2024",
-    env = {"TSRS": "$(location //typecheck:tsrs)/tsrs"},
-    rustc_flags = ["--cfg=run_typecheck_tests"],
-    deps = [
-        ":runner_lib",
-        "third_party//rust/rquickjs/0.15.0:rquickjs",
-    ] + _RUNNER_DEPS,
-)
 
 [
     rust_test(

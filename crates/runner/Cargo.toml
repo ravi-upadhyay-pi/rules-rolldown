@@ -40,6 +40,3 @@ tokio.workspace = true
 
 [dev-dependencies]
 rquickjs.workspace = true
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(run_typecheck_tests)'] }

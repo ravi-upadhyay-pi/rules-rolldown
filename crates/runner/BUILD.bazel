@@ -17,23 +17,6 @@ filegroup(
     visibility = ["//crates/npm:__pkg__"],
 )
 
-rust_test(
-    name = "typecheck_test",
-    srcs = [
-        ":test_support",
-        "tests/typecheck.rs",
-    ],
-    args = ["--include-ignored"],
-    crate_root = "tests/typecheck.rs",
-    data = ["//typecheck:tsrs"],
-    edition = "2024",
-    env = {"TSRS": "$(rootpath //typecheck:tsrs)/tsrs"},
-    deps = [":rules_rolldown"] + all_crate_deps(
-        normal = True,
-        normal_dev = True,
-    ),
-)
-
 [
     rust_test(
         name = name + "_test",

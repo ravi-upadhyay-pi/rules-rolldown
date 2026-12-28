@@ -72,7 +72,7 @@ test "check_rule_attributes_shared_dict_merge_reports_missing_attr" {
         path: "bazel/a.bzl",
         text: """
             PLUGIN = {"plugins": 1, "_hidden": 2}
-            _rolldown_lib = rule(attrs = PLUGIN | {"cli": 1, "declares_side_effects": 1, "tsrs": 1, "srcs": 1, "target": 1})
+            _rolldown_lib = rule(attrs = PLUGIN | {"cli": 1, "declares_side_effects": 1, "typechecker": 1, "srcs": 1, "target": 1})
             _rolldown_bundle = rule(attrs = {})
             _rolldown_dev = rule(attrs = {})
             _rolldown_test = rule(attrs = {})

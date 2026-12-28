@@ -82,7 +82,8 @@ def library_spec(
         platforms,
         plugins,
         bundle_imports,
-        keep_deps):
+        keep_deps,
+        types = []):
     """Describes a first-party library to the runner.
 
     Args:
@@ -99,6 +100,7 @@ def library_spec(
       plugins: Result of `bind_plugin_inputs`.
       bundle_imports: Specifiers the bundle's plugins provide.
       keep_deps: Ids of deps exempt from the unused check.
+      types: Packages that only provide types, as `struct(id, name)`.
     """
     if not srcs:
         fail("%s: `srcs` is empty" % id)
@@ -112,6 +114,7 @@ def library_spec(
         "srcs": srcs,
         "exports": lower_exports(id, exports, srcs),
         "deps": dep_ids(id, deps),
+        "types": dep_ids(id, types),
         "define": define,
         "tsconfig": tsconfig,
         "module_types": module_types,
@@ -159,7 +162,7 @@ def dep_ids(owner, deps):
 
 def compile_spec(spec):
     """The part of a library spec that affects compiled output, leaving out all dependencies."""
-    unused = ["deps", "keep_deps", "platforms", "side_effects", "bundle_imports", "exports", "name"]
+    unused = ["deps", "types", "keep_deps", "platforms", "side_effects", "bundle_imports", "exports", "name"]
     return {key: value for key, value in spec.items() if key not in unused}
 
 def surface(spec):
@@ -173,22 +176,24 @@ def surface(spec):
         "exports": spec["exports"],
     }
 
+def _without_types(spec):
+    """Returns a library spec without `types`, so non-typecheck actions keep stable cache keys."""
+    return {key: value for key, value in spec.items() if key != "types"}
+
 def check_spec(library, deps):
     """Describes an import check of the spec `library` against its deps' `surface`s."""
-    return {"library": library} | _by_kind(deps)
+    return {"library": _without_types(library)} | _by_kind(deps)
 
-def typecheck_spec(library, libraries, types, options):
+def typecheck_spec(library, libraries, options):
     """Describes a type check to the runner.
 
     Args:
       library: Id of the library to check.
       libraries: Specs of every library and package that its types can refer to.
-      types: Packages that only provide types, as `struct(id, name)`.
       options: `compilerOptions` to add to the defaults.
     """
     return {
         "library": library,
-        "types": dep_ids(library, types),
         "options": options,
     } | _by_kind(libraries)
 
@@ -234,6 +239,8 @@ def bundle_spec(
     one_of(label, "format", format, FORMATS)
     if not entries:
         fail("%s: `entries` is empty" % label)
+    by_kind = _by_kind(libraries)
+    by_kind["libraries"] = [_without_types(spec) for spec in by_kind["libraries"]]
     return {
         "label": label,
         "entries": {
@@ -253,7 +260,7 @@ def bundle_spec(
         "static_files": static_files,
         "associates": associates,
         "allow_node_builtins": allow_node_builtins,
-    } | _by_kind(libraries)
+    } | by_kind
 
 def test_platform(owner, env, screenshot):
     """Validates a test's environment and returns the platform it links for."""

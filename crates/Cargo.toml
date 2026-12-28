@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["cli", "graph", "npm", "plugins/banner", "plugins/html", "runner"]
+members = ["cli", "graph", "npm", "plugins/banner", "plugins/html", "runner", "typecheck"]
 
 [workspace.package]
 version = "0.3.0"
@@ -44,3 +44,8 @@ sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 tempfile = "3.20"
 tokio = { version = "1.50", features = ["rt-multi-thread"] }
+tsrs_compiler = "=7.1.0"
+tsrs_core = "=7.1.0"
+tsrs_module = "=7.1.0"
+tsrs_tsoptions = "=7.1.0"
+tsrs_vfs = "=7.1.0"

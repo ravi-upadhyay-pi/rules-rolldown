@@ -1,10 +1,11 @@
-"""Buck2 toolchain for resolving the Rolldown runner and Node.js runtime across a repository."""
+"""Buck2 toolchain for resolving the Rolldown runner, type checker, and Node.js runtime across a repository."""
 
 RolldownToolchainInfo = provider(
-    doc = "Resolved Rolldown runner and Node.js runtime for Buck2 actions and tests.",
+    doc = "Resolved Rolldown runner, type checker, and Node.js runtime for Buck2 actions and tests.",
     fields = [
         "node",
         "runner",
+        "typechecker",
     ],
 )
 
@@ -51,16 +52,23 @@ def _rolldown_toolchain_impl(ctx):
         RolldownToolchainInfo(
             node = _resolve_node(ctx.attrs.node, ctx.attrs.node_path),
             runner = ctx.attrs.runner[RunInfo],
+            typechecker = ctx.attrs.typechecker[RunInfo],
         ),
     ]
 
 _rolldown_toolchain = rule(
-    doc = "Declares the Rolldown runner and Node.js runtime used by rules in a workspace.",
+    doc = "Declares the Rolldown runner, type checker, and Node.js runtime used by rules in a workspace.",
     impl = _rolldown_toolchain_impl,
     attrs = {
         "node": attrs.option(attrs.exec_dep(providers = [RunInfo]), default = None),
         "node_path": attrs.string(default = ""),
         "runner": attrs.exec_dep(providers = [RunInfo]),
+        # Default to the embedded type checker so custom plugin toolchains inherit it automatically.
+        # Buck2 builds exec deps lazily: the type checker only compiles when a library enables it.
+        "typechecker": attrs.exec_dep(
+            providers = [RunInfo],
+            default = "//crates:rolldown-typecheck",
+        ),
     },
     is_toolchain_rule = True,
 )
