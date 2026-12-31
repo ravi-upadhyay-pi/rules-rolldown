@@ -1,4 +1,4 @@
-//! JSON contracts written by the Bazel and Buck2 adapters and read by the runner and type checker.
+//! JSON contracts written by the build rules and read by the runner and type checker.
 
 use anyhow::{Context, Result};
 use clap::ValueEnum;
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Buck2 reads this as a passing validation; Bazel only needs the file to exist.
+/// Buck2 reads this as a passing validation.
 pub const VALIDATION_PASSED: &str = r#"{"version": 1, "data": {"status": "success"}}"#;
 
 /// First-party sources that are imported together.

@@ -117,7 +117,19 @@ def _entries(name, entry, entries):
     return entries or {name: entry}
 
 def rolldown_bundle(name, entry = None, entries = {}, plugins = [], force_raw = False, **kwargs):
-    """Same arguments as the Bazel rule of this name."""
+    """Links libraries into a directory.
+
+    Args:
+      name: Target name, and the output name of `entry`.
+      entry: `rolldown_lib` whose `.` export starts the bundle.
+      entries: Output name to `rolldown_lib`, for several entries.
+      plugins: `plugin(...)` uses that shape the output.
+      force_raw: Whether to ignore precompiled libraries.
+      **kwargs: `platform` (`browser` or `node`), `mode` (`production` or `development`), `format`
+        (`esm`, `cjs`, `iife`), `target` (such as `es2020`), `define`, `minify`, `sourcemap`,
+        `single_file`, `strict_execution_order`, `static_files` (output path to file or
+        directory), and common attributes.
+    """
     _rolldown_bundle(
         name = name,
         entries = _entries(name, entry, entries),
@@ -126,7 +138,15 @@ def rolldown_bundle(name, entry = None, entries = {}, plugins = [], force_raw = 
     )
 
 def rolldown_dev(name, entry = None, entries = {}, plugins = [], **kwargs):
-    """Same arguments as the Bazel rule of this name. Run it from the project root."""
+    """Serves a bundle from sources and reloads the page when they change.
+
+    Args:
+      name: Target name, for `buck2 run` from the project root.
+      entry: `rolldown_lib` whose `.` export starts the bundle.
+      entries: Output name to `rolldown_lib`, for several entries.
+      plugins: `plugin(...)` uses that shape the output.
+      **kwargs: `port`, and the attributes of `rolldown_bundle` except `force_raw`.
+    """
     _rolldown_dev(
         name = name,
         entries = _entries(name, entry, entries),
@@ -212,7 +232,7 @@ _rolldown_test = rule(
         "tsconfig": attrs.string(default = "{}"),
         "force_raw": attrs.bool(default = False),
         "_toolchain": rolldown_toolchain_dep(),
-        "_dom": attrs.exec_dep(default = "//bazel/happy_dom:happy_dom"),
+        "_dom": attrs.exec_dep(default = "//happy_dom:happy_dom"),
     },
 )
 

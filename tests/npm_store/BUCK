@@ -1,55 +1,39 @@
-load("@rules_blood//buck2:defs.bzl", "blood_binary", "blood_lint", "blood_test")
 load("//:defs.bzl", "rolldown_test")
-load("//tests:run_test.bzl", "run_test")
+load("//tests/npm_store/npm:tarballs.json", store_index = "value")
 
-_STORE_CAPS = [
-    "Env",
-    "Fs",
-    "Process",
-    "Stdio",
-]
-
-blood_binary(
-    name = "store_runner",
-    caps = _STORE_CAPS,
-    package_name = "store_runner",
-    srcs = ["store_runner.blood"],
-)
-
-blood_lint(
-    name = "store_runner_lint",
-    caps = _STORE_CAPS,
-    dead = True,
-    entries = ["store_runner.main"],
-    package_name = "store_runner",
-    srcs = ["store_runner.blood"],
-)
-
-blood_test(
-    name = "store_unit_test",
-    caps = [
-        "Env",
-        "Fs",
-    ],
-    package_name = "store_runner",
-    srcs = [
-        "store_runner.blood",
-        "store_tests.blood",
-    ],
-)
-
-# `tests/npm_store/npm/BUCK` is a subpackage boundary, so `glob(["npm/**"])` would return `[]`.
-# `ExternalRunnerTestInfo` has no `local_only` field, so this reads `tests/npm_store/npm/` from the
-# project root via `run_from_project_root = True`.
-# Regenerate the store from the repository root with:
-#   buck2 run //crates:rolldown-npm -- add react react-dom ms @demo/clock \
-#     --dir tests/npm_store/npm --registry tests/npm_store/npm/registry
-run_test(
+# Regenerate the store from this directory with:
+#   buck2 run //crates:rolldown-npm -- add react react-dom ms @demo/clock --registry registry
+rust_test(
     name = "store_test",
-    command = [
-        "$(exe :store_runner)",
-        "$(exe //crates:rolldown-npm)",
-        "tests/npm_store/npm",
+    srcs = [
+        "expected_store.txt",
+        "store_test.rs",
+    ],
+    crate_root = "store_test.rs",
+    edition = "2024",
+    run_env = {
+        "REGISTRY": "$(location :registry)",
+        "ROLLDOWN_NPM": "$(exe //crates:rolldown-npm)",
+        "STORE_INDEX": json.encode(store_index),
+        "TARBALLS": "$(location :tarballs)",
+    },
+    deps = [
+        "third_party//rust/serde_json/1.0.157:serde_json",
+        "third_party//rust/tempfile/3.27.0:tempfile",
+    ],
+)
+
+filegroup(
+    name = "registry",
+    srcs = glob(["registry/**"]),
+)
+
+# The store's own targets, because `npm/` is a separate package.
+filegroup(
+    name = "tarballs",
+    srcs = [
+        "//tests/npm_store/npm:" + package["url"].removeprefix("file:")
+        for package in store_index["packages"].values()
     ],
 )
 

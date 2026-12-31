@@ -1,6 +1,5 @@
-"""Unit tests for the shared Starlark core."""
+"""Load-time tests for the portable logic in `//starlark`."""
 
-load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load(
     "//starlark:core.bzl",
     "bind_plugin_inputs",
@@ -8,7 +7,6 @@ load(
     "check_spec",
     "compile_spec",
     "library_spec",
-    "logical_path",
     "lower_plugins",
     "npm_spec",
     "plugin",
@@ -16,6 +14,7 @@ load(
     "test_platform",
 )
 load("//starlark:npm.bzl", "npm_transitive")
+load(":assert_eq.bzl", "assert_eq")
 
 def _library(**overrides):
     fields = {
@@ -35,41 +34,32 @@ def _library(**overrides):
     }
     return library_spec(**(fields | overrides))
 
-def _library_spec_names_deps_test_impl(ctx):
-    env = unittest.begin(ctx)
-    asserts.equals(env, {"react": "//react", "//shared": "//shared"}, _library()["deps"])
-    return unittest.end(env)
+def _library_spec_names_deps():
+    assert_eq({"react": "//react", "//shared": "//shared"}, _library()["deps"])
 
-def _compile_spec_omits_deps_test_impl(ctx):
-    env = unittest.begin(ctx)
+def _compile_spec_omits_deps():
     changed = _library(
         deps = [struct(id = "//other", name = "other")],
         types = [struct(id = "//@types/other", name = "@types/other")],
         keep_deps = ["//other"],
     )
-    asserts.equals(env, compile_spec(_library()), compile_spec(changed))
-    asserts.false(env, "deps" in compile_spec(changed))
-    asserts.false(env, "types" in compile_spec(changed))
-    return unittest.end(env)
+    assert_eq(compile_spec(_library()), compile_spec(changed))
+    assert_eq("deps" in compile_spec(changed), False)
+    assert_eq("types" in compile_spec(changed), False)
 
-def _surface_omits_locations_test_impl(ctx):
-    env = unittest.begin(ctx)
-    asserts.false(env, "out/" in json.encode(surface(_library())))
-    return unittest.end(env)
+def _surface_omits_locations():
+    assert_eq("out/" in json.encode(surface(_library())), False)
 
-def _check_spec_separates_packages_test_impl(ctx):
-    env = unittest.begin(ctx)
+def _check_spec_separates_packages():
     package = npm_spec(id = "//react", name = "react", directory = "out/react", deps = {})
     library = _library(types = [struct(id = "//@types/react", name = "@types/react")])
     check = check_spec(library, [surface(_library(id = "//shared")), surface(package)])
-    asserts.equals(env, ["//shared"], [spec["id"] for spec in check["libraries"]])
-    asserts.equals(env, ["//react"], [spec["id"] for spec in check["packages"]])
-    asserts.false(env, "types" in check["library"])
-    asserts.false(env, "out/" in json.encode(check["packages"]))
-    return unittest.end(env)
+    assert_eq(["//shared"], [spec["id"] for spec in check["libraries"]])
+    assert_eq(["//react"], [spec["id"] for spec in check["packages"]])
+    assert_eq("types" in check["library"], False)
+    assert_eq("out/" in json.encode(check["packages"]), False)
 
-def _bundle_spec_omits_types_test_impl(ctx):
-    env = unittest.begin(ctx)
+def _bundle_spec_omits_types():
     library = _library(types = [struct(id = "//@types/react", name = "@types/react")])
     bundle = bundle_spec(
         label = "//app",
@@ -78,67 +68,40 @@ def _bundle_spec_omits_types_test_impl(ctx):
         platform = "browser",
         mode = "production",
     )
-    asserts.false(env, "types" in bundle["libraries"][0])
-    return unittest.end(env)
+    assert_eq("types" in bundle["libraries"][0], False)
 
-def _plugin_inputs_become_options_test_impl(ctx):
-    env = unittest.begin(ctx)
+def _plugin_inputs_become_options():
     lowered = lower_plugins([
         plugin("banner", text = "hi"),
         plugin("html", modes = ["production"], inputs = {"template": ":page"}, title = "App"),
     ])
     bound = bind_plugin_inputs(lowered.uses, lowered.input_keys, ["app/page.html"])
-    asserts.equals(env, [":page"], lowered.input_labels)
-    asserts.equals(env, {"title": "App", "template": "app/page.html"}, bound[1]["options"])
-    asserts.equals(env, {"text": "hi"}, bound[0]["options"])
-    return unittest.end(env)
+    assert_eq([":page"], lowered.input_labels)
+    assert_eq({"title": "App", "template": "app/page.html"}, bound[1]["options"])
+    assert_eq({"text": "hi"}, bound[0]["options"])
 
-def _logical_path_names_external_files_test_impl(ctx):
-    env = unittest.begin(ctx)
-    asserts.equals(env, "ui/ui.ts", logical_path("ui/ui.ts"))
-    asserts.equals(env, "external/repo/ui.ts", logical_path("../repo/ui.ts"))
-    return unittest.end(env)
+def _test_platform_follows_env():
+    assert_eq("browser", test_platform("t", "happy-dom", screenshot = False))
+    assert_eq("browser", test_platform("t", "browser", screenshot = False))
+    assert_eq("node", test_platform("t", "node", screenshot = False))
 
-def _test_platform_follows_env_test_impl(ctx):
-    env = unittest.begin(ctx)
-    asserts.equals(env, "browser", test_platform("t", "happy-dom", screenshot = False))
-    asserts.equals(env, "browser", test_platform("t", "browser", screenshot = False))
-    asserts.equals(env, "node", test_platform("t", "node", screenshot = False))
-    return unittest.end(env)
-
-def _npm_transitive_handles_cycles_test_impl(ctx):
-    env = unittest.begin(ctx)
+def _npm_transitive_handles_cycles():
     packages = {
         "a": {"deps": {"b": "b"}},
         "b": {"deps": {"a": "a", "c": "c"}},
         "c": {"deps": {}},
         "unrelated": {"deps": {}},
     }
-    asserts.equals(env, ["a", "b", "c"], npm_transitive(packages, "a"))
-    asserts.equals(env, ["b", "a", "c"], npm_transitive(packages, "b"))
-    return unittest.end(env)
+    assert_eq(["a", "b", "c"], npm_transitive(packages, "a"))
+    assert_eq(["b", "a", "c"], npm_transitive(packages, "b"))
 
-library_spec_names_deps_test = unittest.make(_library_spec_names_deps_test_impl)
-compile_spec_omits_deps_test = unittest.make(_compile_spec_omits_deps_test_impl)
-surface_omits_locations_test = unittest.make(_surface_omits_locations_test_impl)
-check_spec_separates_packages_test = unittest.make(_check_spec_separates_packages_test_impl)
-bundle_spec_omits_types_test = unittest.make(_bundle_spec_omits_types_test_impl)
-plugin_inputs_become_options_test = unittest.make(_plugin_inputs_become_options_test_impl)
-logical_path_names_external_files_test = unittest.make(_logical_path_names_external_files_test_impl)
-test_platform_follows_env_test = unittest.make(_test_platform_follows_env_test_impl)
-npm_transitive_handles_cycles_test = unittest.make(_npm_transitive_handles_cycles_test_impl)
-
-def core_test_suite(name):
-    """Declares every test in this file."""
-    unittest.suite(
-        name,
-        library_spec_names_deps_test,
-        compile_spec_omits_deps_test,
-        surface_omits_locations_test,
-        check_spec_separates_packages_test,
-        bundle_spec_omits_types_test,
-        plugin_inputs_become_options_test,
-        logical_path_names_external_files_test,
-        test_platform_follows_env_test,
-        npm_transitive_handles_cycles_test,
-    )
+def check_core_helpers():
+    """Runs every test in this file."""
+    _library_spec_names_deps()
+    _compile_spec_omits_deps()
+    _surface_omits_locations()
+    _check_spec_separates_packages()
+    _bundle_spec_omits_types()
+    _plugin_inputs_become_options()
+    _test_platform_follows_env()
+    _npm_transitive_handles_cycles()

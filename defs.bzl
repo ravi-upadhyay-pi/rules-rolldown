@@ -1,4 +1,4 @@
-"""Public Buck2 rules, loaded as `//:defs.bzl`. Bazel users load `//bazel:defs.bzl`."""
+"""Public Buck2 rules, loaded as `//:defs.bzl`."""
 
 load(
     "//buck2:defs.bzl",

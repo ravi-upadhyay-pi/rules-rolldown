@@ -1,6 +1,7 @@
-"""Build-system-independent logic shared by the Bazel and Buck2 rules.
+"""Build-system-independent logic behind the rules.
 
-Functions here take and return plain values, so both adapters write identical specs for the runner.
+Functions here take and return plain values, so rules for any build system can write the same specs
+for the runner.
 """
 
 PLATFORMS = ["browser", "node"]
@@ -51,10 +52,6 @@ def bind_plugin_inputs(uses, keys, paths):
         {"name": use["name"], "modes": use["modes"], "options": options[index]}
         for index, use in enumerate(uses)
     ]
-
-def logical_path(short_path):
-    """A file's name in specs: stable across configurations and unique across repositories."""
-    return "external/" + short_path[3:] if short_path.startswith("../") else short_path
 
 def lower_exports(owner, exports, srcs):
     """Validates `exports` and returns subpath to logical path, or `None` when undeclared."""

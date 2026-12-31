@@ -159,14 +159,12 @@ fn write_makes_only_requested_packages_public() {
     // Assert: the scope has its own directory, and `ms` has no public alias.
     let read = |path: &str| fs::read_to_string(directory.path().join(path)).unwrap();
     assert!(
-        read("scopes/demo/clock/BUILD.bazel")
+        read("scopes/demo/clock/BUCK")
             .contains(r#"package = "//npm/scopes/demo/clock/1.2.0:1.2.0""#)
     );
-    assert!(
-        read("scopes/demo/clock/1.2.0/BUILD.bazel").contains(r#""ms": "//npm/ms/2.1.3:2.1.3""#)
-    );
-    assert!(read("ms/2.1.3/BUILD.bazel").contains(r#"visibility = ["//npm:__subpackages__"]"#));
-    assert!(!directory.path().join("ms/BUILD.bazel").exists());
+    assert!(read("scopes/demo/clock/1.2.0/BUCK").contains(r#""ms": "//npm/ms/2.1.3:2.1.3""#));
+    assert!(read("ms/2.1.3/BUCK").contains(r#"visibility = ["//npm/..."]"#));
+    assert!(!directory.path().join("ms/BUCK").exists());
 }
 
 #[test]
@@ -182,10 +180,15 @@ fn write_removes_packages_that_are_gone() {
     // Assert: only generated files were removed.
     assert!(!directory.path().join("react").exists());
     assert!(directory.path().join("ms/BUCK").exists());
-    assert!(directory.path().join("scheduler/0.27.0/BUILD.bazel").exists());
+    assert!(directory.path().join("scheduler/0.27.0/BUCK").exists());
 }
 
-fn http_package(name: &str, integrity: &str, sha256: Option<String>, size_bytes: Option<u64>) -> Package {
+fn http_package(
+    name: &str,
+    integrity: &str,
+    sha256: Option<String>,
+    size_bytes: Option<u64>,
+) -> Package {
     Package {
         name: name.into(),
         version: "1.0.0".into(),
@@ -219,13 +222,15 @@ fn write_emits_sha256_and_size_bytes_in_buck_for_http_packages() {
         "ms@1.0.0".into(),
         http_package("ms", "sha512-abc", Some(sha256.clone()), Some(1234)),
     );
-    packages.packages.insert("legacy@1.0.0".into(), http_package("legacy", "sha512-def", None, None));
+    packages
+        .packages
+        .insert("legacy@1.0.0".into(), http_package("legacy", "sha512-def", None, None));
     let directory = tempdir().unwrap();
 
     // Act: write the store.
     store::write(directory.path(), "//npm", &packages).unwrap();
 
-    // Assert: Buck2 emits sha256 + size_bytes only when set; Bazel BUILD.bazel never emits them.
+    // Assert: `sha256` and `size_bytes` are written only when set.
     let buck = fs::read_to_string(directory.path().join("ms/1.0.0/BUCK")).unwrap();
     assert!(buck.contains(&format!("    sha256 = \"{sha256}\",\n")), "{buck}");
     assert!(buck.contains("    size_bytes = 1234,\n"), "{buck}");
@@ -233,9 +238,6 @@ fn write_emits_sha256_and_size_bytes_in_buck_for_http_packages() {
         buck.contains("    url = \"https://registry.npmjs.org/ms/-/ms-1.0.0.tgz\",\n"),
         "{buck}"
     );
-    let bazel = fs::read_to_string(directory.path().join("ms/1.0.0/BUILD.bazel")).unwrap();
-    assert!(!bazel.contains("sha256"), "{bazel}");
-    assert!(!bazel.contains("size_bytes"), "{bazel}");
     let legacy_buck = fs::read_to_string(directory.path().join("legacy/1.0.0/BUCK")).unwrap();
     assert!(!legacy_buck.contains("sha256"), "{legacy_buck}");
     assert!(!legacy_buck.contains("size_bytes"), "{legacy_buck}");
@@ -245,7 +247,9 @@ fn write_emits_sha256_and_size_bytes_in_buck_for_http_packages() {
 fn write_omits_orphan_and_malformed_size_bytes_in_buck() {
     // Arrange: one HTTP package with `size_bytes` but no `sha256`, and one with malformed `sha256`.
     let mut packages = Packages::default();
-    packages.packages.insert("orphan@1.0.0".into(), http_package("orphan", "sha512-a", None, Some(99)));
+    packages
+        .packages
+        .insert("orphan@1.0.0".into(), http_package("orphan", "sha512-a", None, Some(99)));
     packages.packages.insert(
         "bad@1.0.0".into(),
         http_package("bad", "sha512-b", Some("not-a-hex-sha256".into()), Some(88)),
@@ -280,9 +284,10 @@ fn populate_reuses_cached_fetches_new_and_skips_local() {
         ),
     );
     let mut packages = Packages::default();
-    packages
-        .packages
-        .insert("cached@1.0.0".into(), http_package("cached", &sri_sha512(cached_bytes), None, None));
+    packages.packages.insert(
+        "cached@1.0.0".into(),
+        http_package("cached", &sri_sha512(cached_bytes), None, None),
+    );
     packages
         .packages
         .insert("fresh@1.0.0".into(), http_package("fresh", &sri_sha512(fresh_bytes), None, None));
@@ -316,10 +321,9 @@ fn populate_reuses_cached_fetches_new_and_skips_local() {
 fn populate_integrity_mismatch_fails() {
     // Arrange: an HTTP package whose downloaded bytes do not match its integrity hash.
     let mut packages = Packages::default();
-    packages.packages.insert(
-        "bad@1.0.0".into(),
-        http_package("bad", &sri_sha512(b"expected"), None, None),
-    );
+    packages
+        .packages
+        .insert("bad@1.0.0".into(), http_package("bad", &sri_sha512(b"expected"), None, None));
 
     // Act: populate with tampered bytes.
     let error = digest::populate(&mut packages, None, &|_| Ok(b"tampered".to_vec())).unwrap_err();

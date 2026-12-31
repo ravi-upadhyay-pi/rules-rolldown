@@ -1,9 +1,3 @@
-/bazel-*
 /buck-out/
-/target/
-/crates/target/
 *.swp
 .DS_Store
-__pycache__/
-*.pyc
-/MODULE.bazel.lock

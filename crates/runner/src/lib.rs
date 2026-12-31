@@ -1,4 +1,4 @@
-//! Runner behind the `rules-rolldown` Bazel and Buck2 rules.
+//! Runner behind the `rules-rolldown` Buck2 rules.
 
 pub mod check;
 pub mod compile;

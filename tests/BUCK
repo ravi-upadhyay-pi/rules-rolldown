@@ -1,88 +1,23 @@
-load("@rules_blood//buck2:defs.bzl", "blood_binary", "blood_lint", "blood_test")
 load(":cli_test.bzl", "check_cli_helpers")
-load(":run_test.bzl", "run_test")
+load(":core_test.bzl", "check_core_helpers")
 load(":toolchain_test.bzl", "check_toolchain_helpers")
 
 check_cli_helpers()
+check_core_helpers()
 check_toolchain_helpers()
 
-_ADAPTERS_CAPS = [
-    "Env",
-    "Fs",
-    "Stdio",
-]
-
-_APP_OUTPUT_CAPS = [
-    "Env",
-    "Fs",
-    "Stdio",
-]
-
-blood_binary(
-    name = "adapters_runner",
-    caps = _ADAPTERS_CAPS,
-    package_name = "adapters_runner",
-    srcs = ["adapters_runner.blood"],
-)
-
-blood_lint(
-    name = "adapters_runner_lint",
-    caps = _ADAPTERS_CAPS,
-    dead = True,
-    entries = ["adapters_runner.main"],
-    package_name = "adapters_runner",
-    srcs = ["adapters_runner.blood"],
-)
-
-blood_test(
-    name = "adapters_unit_test",
-    package_name = "adapters_runner",
-    srcs = [
-        "adapters_runner.blood",
-        "adapters_tests.blood",
-    ],
-)
-
-run_test(
+rust_test(
     name = "adapters_test",
-    command = [
-        "$(exe :adapters_runner)",
-        "$(location //:defs)",
-        "$(location //bazel:sources)",
-        "$(location //buck2:sources)",
-        "$(location //starlark:sources)",
-    ],
+    srcs = ["adapters_test.rs"],
+    crate_root = "adapters_test.rs",
+    edition = "2024",
+    run_env = {"STARLARK_SOURCES": "$(location //starlark:sources)"},
 )
 
-blood_binary(
-    name = "app_output_runner",
-    caps = _APP_OUTPUT_CAPS,
-    package_name = "app_output_runner",
-    srcs = ["app_output_runner.blood"],
-)
-
-blood_lint(
-    name = "app_output_runner_lint",
-    caps = _APP_OUTPUT_CAPS,
-    dead = True,
-    entries = ["app_output_runner.main"],
-    package_name = "app_output_runner",
-    srcs = ["app_output_runner.blood"],
-)
-
-blood_test(
-    name = "app_output_unit_test",
-    package_name = "app_output_runner",
-    srcs = [
-        "app_output_runner.blood",
-        "app_output_tests.blood",
-    ],
-)
-
-run_test(
+rust_test(
     name = "app_output_test",
-    command = [
-        "$(exe :app_output_runner)",
-        "$(location //examples/basic_app:app)",
-    ],
+    srcs = ["app_output_test.rs"],
+    crate_root = "app_output_test.rs",
+    edition = "2024",
+    run_env = {"APP": "$(location //examples/basic_app:app)"},
 )

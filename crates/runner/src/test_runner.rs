@@ -30,7 +30,7 @@ pub struct TestArgs {
     /// Browser command; defaults to `$ROLLDOWN_BROWSER`, then `google-chrome`.
     #[arg(long)]
     browser: Option<String>,
-    /// Saves a PNG of each page next to the test's other outputs.
+    /// Saves a PNG of each page in the temporary directory.
     #[arg(long)]
     screenshot: bool,
 }
@@ -113,9 +113,7 @@ fn run_in_browser(args: &TestArgs, entry: &str) -> Result<()> {
         Err(_) => bail!("{entry} did not finish within {BROWSER_TIMEOUT:?}"),
     }
     if args.screenshot {
-        let directory =
-            env::var_os("TEST_UNDECLARED_OUTPUTS_DIR").map_or_else(env::temp_dir, PathBuf::from);
-        let image = directory.join(format!("{entry}.png"));
+        let image = env::temp_dir().join(format!("{entry}.png"));
         let mut screenshot = browser(args)?;
         let command = screenshot.0.arg(format!("--screenshot={}", image.display())).arg(&url);
         ensure!(command.status()?.success() && image.is_file(), "no screenshot for {entry}");

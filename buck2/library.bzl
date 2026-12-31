@@ -190,7 +190,22 @@ _rolldown_lib = rule(
 )
 
 def rolldown_lib(name, srcs, plugins = [], tsconfig = {}, typecheck = False, **kwargs):
-    """Same arguments as the Bazel rule of this name."""
+    """Declares TypeScript, JavaScript, CSS, and assets that are imported together.
+
+    Args:
+      name: Target name.
+      srcs: Every file the library owns, including stylesheets and assets.
+      plugins: `plugin(...)` uses that change this library's own files.
+      tsconfig: `jsxImportSource`, `jsxFactory`, `jsxFragmentFactory`, `experimentalDecorators`.
+      typecheck: Whether to report type errors, or a dict of `compilerOptions` to check with.
+      **kwargs: `deps`, `types` (packages that only provide types, such as `@types/react`),
+        `keep_deps` (deps that may be unused), `module_name` (bare import name),
+        `exports` (subpath to file; all files are public without it), `prebundle` (compile and
+        cache this library on its own), `define`, `module_types` (extension to `code`, `css`,
+        `json`, `text`, `dataurl`, or `url`), `side_effects` (files that must run when imported;
+        by default each module is analyzed), `platforms`, `bundle_imports` (specifiers that the
+        bundle's plugins provide), and common attributes.
+    """
     _rolldown_lib(
         name = name,
         srcs = srcs,

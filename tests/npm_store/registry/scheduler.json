@@ -6,7 +6,7 @@
   "versions": {
     "0.26.0": {
       "dist": {
-        "tarball": "scheduler-0.26.0.tgz",
+        "tarball": "../npm/registry/scheduler-0.26.0.tgz",
         "integrity": "sha512-eEeQhK47HgDTzOuaXr+QFeukRxAI1JIP5LrWVtWxzgrQKdW8CXHChRVkZ7cPkNRckxCEjjTGa6XXRWsZic5eZQ=="
       }
     }

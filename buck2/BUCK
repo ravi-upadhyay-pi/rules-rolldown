@@ -7,10 +7,3 @@ rolldown_toolchain(
     typechecker = "//crates:rolldown-typecheck",
     visibility = ["PUBLIC"],
 )
-
-# Lets Buck2 tests compare the Bazel and Buck2 adapters.
-filegroup(
-    name = "sources",
-    srcs = glob(["*.bzl"]),
-    visibility = ["//tests/..."],
-)

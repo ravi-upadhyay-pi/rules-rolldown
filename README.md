@@ -1,11 +1,11 @@
 # rules-rolldown
 
-Bazel and Buck2 rules that bundle TypeScript, JavaScript, CSS, and npm packages with
+Buck2 rules that bundle TypeScript, JavaScript, CSS, and npm packages with
 [Rolldown](https://rolldown.rs) and [Oxc](https://oxc.rs). There is no `node_modules` directory, and
 nothing in the build runs Node.
 
 ```starlark
-load("@rules_rolldown//bazel:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_test")
+load("@rules_rolldown//:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_test")
 
 rolldown_lib(
     name = "ui",
@@ -32,8 +32,7 @@ rolldown_test(
 )
 ```
 
-[`examples/basic_app`](examples/basic_app) is a complete application, with both a `BUILD.bazel` and a
-`BUCK` file.
+[`examples/basic_app`](examples/basic_app) is a complete application.
 
 ## The main guarantee
 
@@ -49,21 +48,20 @@ runs in memory during the link. Rolldown therefore sees the same modules either 
   reads only that library's files.
 - White-box tests work with both kinds of library, since private modules are not merged away.
 
-To check a program yourself, link it from sources with `--//bazel:force_raw` (written
-`--@rules_rolldown//bazel:force_raw` from another repository), `-c rolldown.force_raw=true` in Buck2,
-or `force_raw = True` on one target.
+To check a program yourself, link it from sources with `-c rolldown.force_raw=true`, or with
+`force_raw = True` on one target.
 
 ## Rules
 
 | Rule | Purpose |
 |---|---|
 | `rolldown_lib` | Files that belong together: code, stylesheets, and assets. |
-| `rolldown_bundle` | Links libraries into the directory `<name>.dist`. It has no sources of its own. |
+| `rolldown_bundle` | Links libraries into a directory. It has no sources of its own. |
 | `rolldown_dev` | Serves a bundle from sources and reloads the page after edits. |
 | `rolldown_test` | Runs `*.test.*` files. A test fails by throwing. |
 | `rolldown_npm_lib` | One npm package. |
 | `rolldown_cli` | A runner that includes your own Rust plugins. |
-| `rolldown_toolchain` | Declares the runner, type checker, and Node.js runtime used by Buck2 rules across a workspace. |
+| `rolldown_toolchain` | Declares the runner, type checker, and Node.js runtime used by the rules across a workspace. |
 
 ### Libraries
 
@@ -115,7 +113,7 @@ generated file is made from, such as a game compiled to WebAssembly, build the d
 running server then switches to the new files.
 
 `rolldown_dev` listens on this machine only. To reach it from another one, run
-`bazel run //:dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
+`buck2 run //:dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
 
 ### Platform and mode
 
@@ -133,8 +131,8 @@ bundle's.
 | `node` | Node | Server code |
 | `browser` | A real headless browser | Layout, focus, canvas, `ResizeObserver` |
 
-`screenshot = True` also saves a PNG to the test's outputs; it does not compare images. Browser tests
-use `$ROLLDOWN_BROWSER` or `google-chrome`. Limit their cost with ordinary tags and timeouts.
+`screenshot = True` also saves a PNG and prints its path; it does not compare images. Browser tests
+use `$ROLLDOWN_BROWSER` or `google-chrome`.
 
 `static_files` works as it does on a bundle. Browser tests fetch the files from `/`; Node tests read them
 next to the test, with `new URL("game.wasm", import.meta.url)`.
@@ -158,8 +156,8 @@ Plugins are Rust crates with a `register` function. A
   **collects** data from each module and the bundle side with the same name receives all of it.
 
 Two plugins are built in: `plugin("banner", text = "…")` and `plugin("html", title = "…")`. Add
-others with `rolldown_cli(plugins = ...)` and pass the result as `cli` in Bazel, or point
-`[rolldown] toolchain` in `.buckconfig` at a `rolldown_toolchain` in Buck2.
+others with `rolldown_cli(plugins = ...)`, and point `[rolldown] toolchain` in `.buckconfig` at a
+`rolldown_toolchain` that uses the result.
 
 ## npm packages
 
@@ -173,27 +171,19 @@ peer dependency such as `react`, the build fails and names both.
 `rolldown-npm` keeps packages as build targets, with no `package.json` and no JavaScript checked in.
 
 ```sh
-bazel run @rules_rolldown//:npm -- add react react-dom @scope/name@^1.2 --dir npm
+buck2 run rules_rolldown//crates:rolldown-npm -- add react react-dom @scope/name@^1.2 --dir npm
 ```
 
 ```text
-npm/tarballs.json                  versions, URLs, and hashes
-npm/react/BUILD.bazel              //npm/react, the default version
-npm/react/19.1.0/BUILD.bazel       //npm/react/19.1.0
-npm/scopes/scope/name/BUILD.bazel  //npm/scopes/scope/name, for @scope/name
+npm/tarballs.json           versions, URLs, and hashes
+npm/react/BUCK              //npm/react, the default version
+npm/react/19.1.0/BUCK       //npm/react/19.1.0
+npm/scopes/scope/name/BUCK  //npm/scopes/scope/name, for @scope/name
 ```
 
 Dependencies are added too, reusing versions that are already present, but only packages you name are
-visible outside the store. Let Bazel download the tarballs in `MODULE.bazel`:
-
-```starlark
-npm = use_extension("@rules_rolldown//bazel:extensions.bzl", "npm")
-npm.from_tarballs(file = "//npm:tarballs.json")
-use_repo(npm, "npm_tarballs")
-```
-
-Each tarball is its own repository, so a build downloads only the packages it uses. The store can
-live in a repository of its own and be used as `@my_packages//npm/react`.
+visible outside the store. A build downloads only the packages it uses. The store can live in a cell of
+its own and be used as `my_packages//npm/react`.
 
 ### Existing npm repositories
 
@@ -201,22 +191,23 @@ If you already have a `pnpm-lock.yaml` (version 9) or `package-lock.json` (versi
 copy its packages into a store:
 
 ```sh
-bazel run @rules_rolldown//:npm -- sync --lockfile pnpm-lock.yaml --dir npm
+buck2 run rules_rolldown//crates:rolldown-npm -- sync --lockfile pnpm-lock.yaml --dir npm
 ```
 
 or keep the lockfile as the source of truth and skip the store:
 
 ```sh
-bazel run @rules_rolldown//:npm -- lock pnpm-lock.yaml --out npm_lock.json
+buck2 run rules_rolldown//crates:rolldown-npm -- lock pnpm-lock.yaml --out npm_lock.json
 ```
 
 ```starlark
-npm.from_lockfile(lock = "//:npm_lock.json")
-use_repo(npm, "npm")  # @npm//react, @npm//@scope/name
+load("@rules_rolldown//:defs.bzl", "npm_packages")
+load(":npm_lock.json", lock = "value")
+
+npm_packages(lock)  # :react, :@scope/name
 ```
 
-`npm_lock_test` fails when `npm_lock.json` is out of date. In Buck2, load the file and call
-`npm_packages(lock)`.
+`lock --check` fails when `npm_lock.json` is out of date.
 
 To use a checked-out repository directly, point at its `package.json`:
 
@@ -253,22 +244,19 @@ To migrate a repository step by step:
 
 ## Setup
 
-**Bazel** 9 with Bzlmod: add `bazel_dep(name = "rules_rolldown", version = "0.3.0")`.
-
-**Buck2:** add this repository as a cell named `rules_rolldown` alongside `third_party` (Rust
-dependencies and shared toolchains) and `rules_blood` (with a `target_platform_detector_spec` entry),
-then load `@rules_rolldown//:defs.bzl`. All Buck2 builds using `third_party`'s Rust toolchain require
-`rules_blood` and Clang 16+ on `PATH` (or `[blood] cc = /path/to/clang`). `[rolldown] toolchain` and
-target-based `[rolldown] node` values (such as `my_app//...` or `third_party//node:node`) must be
-cell-qualified. `adapters_test`, `app_output_test`, and `store_test` run under `buck2 test //...`
-only (not `bazel test //...`).
+Add this repository as a cell named `rules_rolldown`, next to a cell named `third_party` for Rust
+dependencies and shared toolchains, then load `@rules_rolldown//:defs.bzl`. `third_party` builds its
+Rust toolchain with a `rules_blood` cell, which needs a `target_platform_detector_spec` entry and
+Clang 16+ on `PATH` (or `[blood] cc = /path/to/clang`); this repository's `.buckconfig` shows all
+three. `[rolldown] toolchain` and target-based `[rolldown] node` values (such as `my_app//...` or
+`third_party//node:node`) must be cell-qualified.
 
 ## Development
 
 | Directory | Contents |
 |---|---|
-| `starlark/` | Logic shared by both build systems, using no build-system functions |
-| `bazel/`, `buck2/` | Rules for each build system |
+| `starlark/` | Logic behind the rules, using no build-system functions |
+| `buck2/` | The rules |
 | `crates/graph/` | Libraries, packages, and import resolution, shared by the runner and the type checker |
 | `crates/runner/` | Compiling, checking, linking, serving, and testing |
 | `crates/typecheck/` | The type checker |
@@ -276,8 +264,6 @@ only (not `bazel test //...`).
 | `crates/plugins/` | Built-in plugins |
 
 ```sh
-cargo test --manifest-path crates/Cargo.toml
-cargo clippy --manifest-path crates/Cargo.toml --all-targets -- -D warnings
-bazel test //...
-buck2 build //examples/basic_app:app
+buck2 build //...
+buck2 test //...
 ```

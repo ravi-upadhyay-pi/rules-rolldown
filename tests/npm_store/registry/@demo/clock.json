@@ -9,7 +9,7 @@
         "ms": "^2.1.0"
       },
       "dist": {
-        "tarball": "clock-1.2.0.tgz",
+        "tarball": "../npm/registry/clock-1.2.0.tgz",
         "integrity": "sha512-WSsknag7aDR60Ce3TY6kXurFWjKBqXbbw7jaGo8QCBZlzTrH3cCVqAy+RBa0jziG6Le3mXFDXq4RQGpgO0TLAA=="
       }
     }

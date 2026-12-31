@@ -101,8 +101,10 @@ pub fn check_lock(packages: &mut Packages, current: &str) -> Result<bool> {
     if let Ok(existing) = serde_json::from_str::<Packages>(current) {
         reuse(packages, &existing);
     }
-    let complete =
-        packages.packages.values().all(|package| !is_http(&package.url) || has_valid_digest(package));
+    let complete = packages
+        .packages
+        .values()
+        .all(|package| !is_http(&package.url) || has_valid_digest(package));
     Ok(complete && current == packages.to_json()?)
 }
 

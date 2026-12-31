@@ -37,7 +37,7 @@ enum Command {
         #[command(flatten)]
         store: StoreArgs,
     },
-    /// Converts a lockfile for `npm.from_lockfile`, without creating a store.
+    /// Converts a lockfile for `npm_packages`, without creating a store.
     Lock {
         /// pnpm-lock.yaml or package-lock.json.
         lockfile: PathBuf,
@@ -67,10 +67,6 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<()> {
-    // `bazel run` starts in its own directory and names the caller's here.
-    if let Some(directory) = env::var_os("BUILD_WORKING_DIRECTORY") {
-        env::set_current_dir(directory)?;
-    }
     match command {
         Command::Add { packages: requests, store: StoreArgs { dir }, registry } => {
             let index = dir.join(store::INDEX);
@@ -123,10 +119,8 @@ fn run(command: Command) -> Result<()> {
 /// The store's label, found by looking for the root of the enclosing workspace.
 fn store_label(directory: &Path) -> Result<String> {
     let directory = env::current_dir()?.join(directory);
-    let is_root =
-        |path: &Path| path.join("MODULE.bazel").exists() || path.join(".buckconfig").exists();
-    let root = directory.ancestors().skip(1).find(|path| is_root(path));
-    let root = root.context("no MODULE.bazel or .buckconfig above the store")?;
+    let root = directory.ancestors().skip(1).find(|path| path.join(".buckconfig").exists());
+    let root = root.context("no .buckconfig above the store")?;
     let parts = directory.strip_prefix(root)?.components();
     let parts = parts.filter(|part| *part != Component::CurDir);
     Ok(format!("//{}", parts.collect::<PathBuf>().display()))

@@ -4,15 +4,9 @@
     "latest": "19.1.0"
   },
   "versions": {
-    "18.3.0": {
-      "dist": {
-        "tarball": "react-18.3.0.tgz",
-        "integrity": "sha512-BiU6vvKC5Etep/RQ8YePPkbRFIE/h13v7ejVSlQwf2BX6TsCzT/06f2tKRnWiPmVCCDCvu4tXi7W9NwG6fjJgw=="
-      }
-    },
     "19.1.0": {
       "dist": {
-        "tarball": "react-19.1.0.tgz",
+        "tarball": "../npm/registry/react-19.1.0.tgz",
         "integrity": "sha512-AD4hpMfev/YvNjXvouRI3J64VuGCpHhGr6239DLjJ/HOH5gVhWq6dZumuVN4GhyuAHDpeeYjk+ZbfLuWWxpWIw=="
       }
     }
