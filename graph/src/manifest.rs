@@ -83,6 +83,9 @@ pub struct PluginUse {
     /// Name to the command of a program the plugin runs, or to a single file.
     #[serde(default)]
     pub tools: BTreeMap<String, Tool>,
+    /// Files and directories among `options`, which the dev server watches.
+    #[serde(default)]
+    pub inputs: Vec<PathBuf>,
     /// Whether the library may lack files for the plugin.
     #[serde(default)]
     pub may_match_nothing: bool,

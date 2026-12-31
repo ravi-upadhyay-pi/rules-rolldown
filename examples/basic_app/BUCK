@@ -5,7 +5,6 @@ load(
     "npm_lock_test",
     "npm_packages",
     "rolldown_bundle",
-    "rolldown_dev",
     "rolldown_lib",
     "rolldown_npm_lib",
     "rolldown_plugin",
@@ -76,6 +75,7 @@ banner_plugin(
     text = "/* rules-rolldown example, MIT license */",
 )
 
+# Also `buck2 run //examples/basic_app:app_dev_watch`.
 rolldown_bundle(
     name = "app",
     entry = ":main",
@@ -87,16 +87,6 @@ rolldown_bundle(
     sourcemap = True,
     target = "es2020",
     visibility = ["//tests/..."],
-)
-
-# buck2 run //examples/basic_app:dev
-rolldown_dev(
-    name = "dev",
-    entry = ":main",
-    plugins = [
-        ":html",
-        ":messages",
-    ],
 )
 
 _PLUGIN_DEPS = rust_deps(

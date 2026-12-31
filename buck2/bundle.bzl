@@ -1,4 +1,4 @@
-"""The Buck2 `rolldown_bundle`, `rolldown_dev`, and `rolldown_test` rules."""
+"""The Buck2 `rolldown_bundle` and `rolldown_test` rules."""
 
 load(
     "//buck2:library.bzl",
@@ -13,7 +13,7 @@ load("//buck2:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos",
 load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path", "unique_artifact_map")
 load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load("//starlark:core.bzl", "bundle_spec", "emit_options", "library_spec", "plugins_error", "prebundled_spec", "test_entries", "test_platform")
-load("//starlark:output.bzl", "entry_outputs", "output_error", "output_fields", "static_files_error")
+load("//starlark:output.bzl", "dev_plugins", "entry_outputs", "output_error", "output_fields", "static_files_error")
 
 _BUNDLE_OPTIONS = ["url_assets", "lazy_barrel", "fail_on_warnings", "single_file", "stable_stylesheets", "strict_execution_order"]
 
@@ -95,12 +95,16 @@ def _run_bundle(ctx, runner, spec, allow_cache_upload = None):
     )
     return out
 
-def _bundle(ctx, raw):
-    """The spec of a bundle, and the runner that links it."""
+def _bundle(ctx, raw, dev = False):
+    """The spec of a bundle, the runner that links it, and where to serve it from if `dev`."""
     infos = {name: dep[RolldownInfo] for name, dep in ctx.attrs.entries.items()}
     options = _output_options(ctx)
     plugins = plugin_infos(ctx)
     link = _link(ctx, infos.values(), ctx.attrs.mode, raw, plugins)
+    uses = plugin_uses(ctx, "bundle", plugins)
+    base = None
+    if dev:
+        uses, base = dev_plugins(uses, label_id(ctx.label), ctx.attrs.static_files)
     spec = bundle_spec(
         label = label_id(ctx.label),
         entries = {name: struct(library = info.id, path = None) for name, info in infos.items()},
@@ -110,7 +114,7 @@ def _bundle(ctx, raw):
         format = ctx.attrs.format,
         target = ctx.attrs.target,
         define = ctx.attrs.define,
-        plugins = plugin_uses(ctx, "bundle", plugins),
+        plugins = uses,
         output = output_fields(**options),
         static_files = ctx.attrs.static_files,
         **{name: getattr(ctx.attrs, name) for name in _BUNDLE_OPTIONS}
@@ -123,7 +127,7 @@ def _bundle(ctx, raw):
         stable_stylesheets = ctx.attrs.stable_stylesheets,
         pages = [page for plugin in plugins if plugin.builtin for page in plugin.options.get("pages", {})],
     )
-    return struct(runner = link.runner, spec = spec, outputs = outputs)
+    return struct(runner = link.runner, spec = spec, outputs = outputs, base = base)
 
 def _rolldown_bundle_impl(ctx):
     bundle = _bundle(ctx, ctx.attrs.force_raw)
@@ -134,7 +138,15 @@ def _rolldown_bundle_impl(ctx):
     )]
 
 def _rolldown_dev_impl(ctx):
-    bundle = _bundle(ctx, raw = True)
+    bundle = _bundle(ctx, ctx.attrs.force_raw, dev = True)
+    out = _run_bundle(ctx, bundle.runner, bundle.spec)
+    return [
+        DefaultInfo(default_output = out),
+        RunInfo(args = cmd_args(bundle.runner, "serve", "--bundle", out, "--base", bundle.base)),
+    ]
+
+def _rolldown_dev_watch_impl(ctx):
+    bundle = _bundle(ctx, raw = True, dev = True)
     # A path without a content hash, so that a rebuild replaces the file the server is watching.
     dev_json = ctx.actions.declare_output("dev.json", has_content_based_path = False)
     spec_file = ctx.actions.write_json(
@@ -142,11 +154,10 @@ def _rolldown_dev_impl(ctx):
         bundle.spec,
         with_inputs = True,
     )
-    port = str(ctx.attrs.port)
     return [
         # Building the target updates a server that is already running.
         DefaultInfo(default_outputs = [dev_json], other_outputs = [spec_file]),
-        RunInfo(args = cmd_args(bundle.runner, "dev", "--spec", spec_file, "--port", port)),
+        RunInfo(args = cmd_args(bundle.runner, "dev", "--spec", spec_file, "--base", bundle.base)),
     ]
 
 _ATTRS = PLUGIN_ATTRS | {
@@ -166,26 +177,16 @@ _ATTRS = PLUGIN_ATTRS | {
     "fail_on_warnings": attrs.bool(default = False),
     "stable_stylesheets": attrs.bool(default = False),
     "single_file": attrs.bool(default = False),
+    "mode": attrs.string(default = "production"),
+    "force_raw": attrs.bool(default = False),
     "strict_execution_order": attrs.bool(default = False),
     "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
     "_toolchain": rolldown_toolchain_dep(),
 }
 
-_rolldown_bundle = rule(
-    impl = _rolldown_bundle_impl,
-    attrs = _ATTRS | {
-        "mode": attrs.string(default = "production"),
-        "force_raw": attrs.bool(default = False),
-    },
-)
-
-_rolldown_dev = rule(
-    impl = _rolldown_dev_impl,
-    attrs = _ATTRS | {
-        "mode": attrs.string(default = "development"),
-        "port": attrs.int(default = 4173),
-    },
-)
+_rolldown_bundle = rule(impl = _rolldown_bundle_impl, attrs = _ATTRS)
+_rolldown_dev = rule(impl = _rolldown_dev_impl, attrs = _ATTRS)
+_rolldown_dev_watch = rule(impl = _rolldown_dev_watch_impl, attrs = _ATTRS)
 
 def _force_raw():
     """`-c rolldown.force_raw=true` links every library from sources."""
@@ -200,6 +201,10 @@ def rolldown_bundle(name, entry = None, entries = {}, force_raw = False, **kwarg
     """Links libraries into a directory.
 
     Files with known paths are also targets, such as `:app[app.mjs]`.
+
+    A bundle for browsers also has two targets for `buck2 run`, which serve it in development mode:
+    `:app_dev` serves what was built, and `:app_dev_watch` links again after every edit. Neither
+    exists with `format = "cjs"`.
 
     Args:
       name: Target name, and the output name of `entry`.
@@ -225,30 +230,15 @@ def rolldown_bundle(name, entry = None, entries = {}, force_raw = False, **kwarg
     kwargs, error = encode_bundle_options(name, kwargs)
     if error:
         fail(error)
-    _rolldown_bundle(
-        name = name,
-        entries = _entries(name, entry, entries),
-        force_raw = force_raw or _force_raw(),
-        **kwargs
-    )
-
-def rolldown_dev(name, entry = None, entries = {}, **kwargs):
-    """Serves a bundle from sources and reloads the page when they change.
-
-    Args:
-      name: Target name, for `buck2 run` from the project root.
-      entry: `rolldown_lib` whose `.` export starts the bundle.
-      entries: Output name to `rolldown_lib`, for several entries.
-      **kwargs: `port`, and the attributes of `rolldown_bundle` except `force_raw`.
-    """
-    kwargs, error = encode_bundle_options(name, kwargs)
-    if error:
-        fail(error)
-    _rolldown_dev(
-        name = name,
-        entries = _entries(name, entry, entries),
-        **kwargs
-    )
+    kwargs |= {
+        "entries": _entries(name, entry, entries),
+        "force_raw": force_raw or _force_raw(),
+    }
+    _rolldown_bundle(name = name, **kwargs)
+    if kwargs.get("platform", "browser") == "browser" and kwargs.get("format") != "cjs":
+        kwargs |= {"mode": "development", "minify": None, "sourcemap": True}
+        _rolldown_dev(name = name + "_dev", **kwargs)
+        _rolldown_dev_watch(name = name + "_dev_watch", **kwargs)
 
 def _rolldown_test_impl(ctx):
     id = label_id(ctx.label)

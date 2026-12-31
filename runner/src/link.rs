@@ -135,22 +135,7 @@ pub(crate) fn static_files(root: &Path, bundle: &Bundle) -> Result<Vec<(String, 
         validate_output_path(path, source.is_dir())?;
         entries.push((path.clone(), source));
     }
-    let mut found = Vec::new();
-    let mut pending = entries;
-    while let Some((path, file)) = pending.pop() {
-        if !file.is_dir() {
-            found.push((path, file));
-            continue;
-        }
-        // `.` puts the directory's files at the top of the output.
-        let prefix = if path == "." { String::new() } else { format!("{path}/") };
-        for entry in fs::read_dir(&file).with_context(|| format!("reading {}", file.display()))? {
-            let entry = entry?;
-            pending
-                .push((format!("{prefix}{}", entry.file_name().to_string_lossy()), entry.path()));
-        }
-    }
-    found.sort();
+    let found = expand(entries)?;
     for (path, _) in &found {
         validate_output_path(path, false)?;
     }
@@ -178,6 +163,26 @@ fn validate_output_path(path: &str, allow_root_dir: bool) -> Result<()> {
 
 fn normalize_key(path: &Path) -> PathBuf {
     if path.is_absolute() { normalize(path) } else { path.to_path_buf() }
+}
+
+/// Replaces each directory in `pending` by the files inside it, with their paths below its own.
+pub(crate) fn expand(mut pending: Vec<(String, PathBuf)>) -> Result<Vec<(String, PathBuf)>> {
+    let mut found = Vec::new();
+    while let Some((path, file)) = pending.pop() {
+        if !file.is_dir() {
+            found.push((path, file));
+            continue;
+        }
+        // `.` puts the directory's files at the top of the output.
+        let prefix = if path == "." { String::new() } else { format!("{path}/") };
+        for entry in fs::read_dir(&file).with_context(|| format!("reading {}", file.display()))? {
+            let entry = entry?;
+            pending
+                .push((format!("{prefix}{}", entry.file_name().to_string_lossy()), entry.path()));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 fn render(errors: &[BuildDiagnostic], root: &Path) -> String {

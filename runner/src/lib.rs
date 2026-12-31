@@ -9,6 +9,7 @@ pub mod npm;
 mod options;
 mod plugins;
 mod serve;
+mod site;
 mod styles;
 mod stylesheets;
 pub mod test_runner;
@@ -17,6 +18,7 @@ pub use library_graph::{manifest, output, resolve, tsconfig};
 pub use rolldown_plugin_api as plugin;
 
 use crate::compile::Purpose;
+use crate::dev::Address;
 use crate::manifest::{Bundle, CheckSpec, Library, Mode, VALIDATION_PASSED, read_json, write_file};
 use crate::plugin::Registry;
 use crate::test_runner::TestArgs;
@@ -57,15 +59,19 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Serves a bundle from raw sources and reloads on change.
+    /// Serves a linked bundle.
+    Serve {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[command(flatten)]
+        address: Address,
+    },
+    /// Serves a bundle from raw sources, and links it again on change.
     Dev {
         #[arg(long)]
         spec: PathBuf,
-        /// Address to listen on; `0.0.0.0` accepts connections from other machines.
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
-        #[arg(long, default_value_t = 4173, overrides_with = "port")]
-        port: u16,
+        #[command(flatten)]
+        address: Address,
     },
     /// Runs linked test entries.
     Test(TestArgs),
@@ -103,7 +109,8 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
             let outputs = link::link(&root, &bundle, registry)?.outputs;
             link::write(&root, &bundle, &outputs, &out)
         }
-        Command::Dev { spec, host, port } => dev::dev(&root, &spec, registry, &host, port),
+        Command::Serve { bundle, address } => dev::serve_directory(&bundle, &address),
+        Command::Dev { spec, address } => dev::dev(&root, &spec, registry, &address),
         Command::Test(args) => test_runner::test(&args),
     }
 }

@@ -1,6 +1,6 @@
 load("//buck2:rust_deps.bzl", "rust_deps")
 
-_SRCS = glob(["src/*.rs"])
+_SRCS = glob(["src/*.rs"]) + ["src/dev.html"]
 
 _DEPS = [
     "//graph:graph",
@@ -87,6 +87,7 @@ rust_library(
     for name in [
         "check",
         "compile",
+        "dev",
         "npm",
         "output",
         "parity",

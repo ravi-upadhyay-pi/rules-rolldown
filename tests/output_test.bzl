@@ -4,6 +4,7 @@ load(
     "//starlark:output.bzl",
     "chunk_group",
     "code_splitting",
+    "dev_plugins",
     "entry_outputs",
     "filenames",
     "html_error",
@@ -28,6 +29,8 @@ def check_output_helpers():
     _entry_outputs_include_styles()
     _html_error_explains_invalid_pages()
     _html_options_leave_out_unset_entries()
+    _dev_plugins_add_missing_page()
+    _dev_plugins_serve_from_public_path()
 
 def _options(**overrides):
     options = {
@@ -173,3 +176,25 @@ def _html_options_leave_out_unset_entries():
     options = html_options("/", {"index.html": html_page(), "admin.html": html_page("Admin", ["admin"])})
     assert_eq({"title": "App"}, options["pages"]["index.html"])
     assert_eq({"title": "Admin", "entries": ["admin"]}, options["pages"]["admin.html"])
+
+def _dev_plugins_add_missing_page():
+    banner = {"name": "banner"}
+    uses, base = dev_plugins([banner], "//:app", {"game.wasm": "game.wasm"})
+    assert_eq("/", base)
+    assert_eq(["banner", "html"], [use["name"] for use in uses])
+    assert_eq({"title": "//:app"}, uses[1]["options"]["pages"]["index.html"])
+    for own_page in ["index.html", "."]:
+        assert_eq(([banner], "/"), dev_plugins([banner], "//:app", {own_page: "public"}))
+
+def _dev_plugins_serve_from_public_path():
+    for public_path, served_path, base in [
+        ("/", "/", "/"),
+        ("./", "./", "/"),
+        ("/static", "/static", "/static/"),
+        ("/static/", "/static/", "/static/"),
+        ("https://cdn.example/app/", "/", "/"),
+        ("//cdn.example/app/", "/", "/"),
+    ]:
+        html = {"name": "html", "options": html_options(public_path, {"index.html": html_page()})}
+        uses, actual_base = dev_plugins([html], "//:app", {})
+        assert_eq((served_path, base), (uses[0]["options"]["public_path"], actual_base))

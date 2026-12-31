@@ -5,19 +5,37 @@ use anyhow::Result;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
+use std::sync::mpsc::Receiver;
 use std::thread;
+
+const HTML: &str = "text/html; charset=utf-8";
 
 pub struct Request {
     /// Decoded path without the leading slash or query.
     pub path: String,
+    /// `path` as it was sent.
+    pub raw_path: String,
+    /// Empty, or starts with `?`.
+    pub query: String,
     pub body: String,
+    /// Whether a page is an acceptable answer, as when a browser navigates.
+    pub accepts_html: bool,
 }
 
-/// Calls `respond` for every request, several at once; `None` becomes a 404.
-pub fn serve(
-    listener: &TcpListener,
-    respond: impl Fn(&Request) -> Option<Vec<u8>> + Sync,
-) -> Result<()> {
+pub enum Response {
+    /// A file, whose type follows from the requested path.
+    Found(Vec<u8>),
+    /// An HTML page, whatever the path is.
+    Page(Vec<u8>),
+    /// The URL to use instead.
+    Redirect(String),
+    /// A stream of server-sent events, one for each line, until the client leaves.
+    Events(Receiver<String>),
+    NotFound,
+}
+
+/// Calls `respond` for every request, several at once.
+pub fn serve(listener: &TcpListener, respond: impl Fn(&Request) -> Response + Sync) -> Result<()> {
     thread::scope(|scope| {
         for stream in listener.incoming() {
             let stream = stream?;
@@ -29,14 +47,15 @@ pub fn serve(
     })
 }
 
-fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Option<Vec<u8>>) -> Result<()> {
+fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Response) -> Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut words = line.split_whitespace();
     let is_head = words.next() == Some("HEAD");
-    let path = words.next().unwrap_or("/").split('?').next().unwrap_or("/");
-    let path = percent_decode(path.trim_start_matches('/'));
+    let target = words.next().unwrap_or("/").trim_start_matches('/');
+    let (raw_path, query) = target.split_at(target.find('?').unwrap_or(target.len()));
+    let mut accepts_html = false;
     let mut length = 0;
     let mut range = None;
     loop {
@@ -46,6 +65,7 @@ fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Option<Vec<u8>>)
         }
         let (name, value) = header.split_once(':').unwrap_or_default();
         match name.to_ascii_lowercase().as_str() {
+            "accept" => accepts_html = value.contains("text/html"),
             "content-length" => length = value.trim().parse()?,
             "range" => range = Some(value.trim().to_string()),
             _ => {}
@@ -53,10 +73,34 @@ fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Option<Vec<u8>>)
     }
     let mut body = String::new();
     reader.take(length).read_to_string(&mut body)?;
-    let request = Request { path, body };
-    let (mut status, content) = match respond(&request) {
-        Some(content) => ("200 OK", content),
-        None => ("404 Not Found", b"not found\n".to_vec()),
+    let request = Request {
+        path: percent_decode(raw_path),
+        raw_path: raw_path.into(),
+        query: query.into(),
+        body,
+        accepts_html,
+    };
+    let (mut status, content_type, content) = match respond(&request) {
+        Response::Found(content) => ("200 OK", content_type(&request.path), content),
+        Response::Page(content) => ("200 OK", HTML, content),
+        Response::NotFound => ("404 Not Found", "text/plain", b"not found\n".to_vec()),
+        Response::Redirect(url) => {
+            write!(
+                stream,
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {url}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            )?;
+            return Ok(());
+        }
+        Response::Events(events) => {
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            )?;
+            for event in events {
+                write!(stream, "data: {event}\n\n")?;
+            }
+            return Ok(());
+        }
     };
     let mut body = content.as_slice();
     let mut content_range = String::new();
@@ -80,8 +124,7 @@ fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Option<Vec<u8>>)
     }
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{content_range}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        content_type(&request.path),
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{content_range}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     if !is_head {
@@ -124,7 +167,7 @@ fn percent_decode(path: &str) -> String {
 /// Only text has a charset; browsers reject streamed WebAssembly whose type has any parameter.
 fn content_type(path: &str) -> &'static str {
     match extension(path) {
-        "" | "html" => "text/html; charset=utf-8",
+        "" | "html" => HTML,
         "mjs" | "js" | "cjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "txt" => "text/plain; charset=utf-8",

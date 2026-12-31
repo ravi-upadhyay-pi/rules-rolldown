@@ -196,6 +196,7 @@ def plugin_use(plugin, node, may_match_nothing = False):
         "name": plugin.plugin_name,
         "modes": plugin.modes,
         "options": plugin.options | plugin.default_inputs,
+        "inputs": plugin.default_inputs.values(),
         "virtual_modules": plugin.virtual_modules,
         "tools": plugin.tools,
         "may_match_nothing": may_match_nothing,

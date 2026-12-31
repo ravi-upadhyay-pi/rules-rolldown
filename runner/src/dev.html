@@ -1,0 +1,19 @@
+<script>
+(() => {
+  const version = "VERSION";
+  let overlay;
+  new EventSource("/__events").onmessage = ({ data }) => {
+    const latest = JSON.parse(data);
+    if (latest.version !== version) return location.reload();
+    overlay?.remove();
+    if (latest.error === null) return;
+    overlay = document.createElement("pre");
+    overlay.id = "rolldown-error";
+    overlay.textContent = latest.error;
+    overlay.style.cssText =
+      "position:fixed;inset:0;z-index:2147483647;margin:0;padding:2rem;overflow:auto;" +
+      "background:#1b1b1f;color:#ff8080;font:14px/1.5 monospace;white-space:pre-wrap";
+    document.documentElement.append(overlay);
+  };
+})();
+</script>

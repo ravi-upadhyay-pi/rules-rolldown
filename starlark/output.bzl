@@ -183,6 +183,30 @@ def html_options(public_path, pages):
         },
     }
 
+def dev_plugins(uses, title, static_files):
+    """Adapts the bundle plugins of a bundle to a local server.
+
+    Args:
+      uses: Results of `plugin_use`.
+      title: Title of the page that is added if there is no other.
+      static_files: Output path to file. A directory for `.` may contain a page.
+
+    Returns:
+      The plugins, and the URL path of the directory to serve the bundle from.
+    """
+    page = [use for use in uses if use["name"] == "html"]
+    if not page:
+        if "index.html" in static_files or "." in static_files:
+            return uses, "/"
+        options = html_options("/", {"index.html": html_page(title = title)})
+        return uses + [{"name": "html", "modes": ["development"], "options": options}], "/"
+    public_path = page[0]["options"]["public_path"]
+    if "//" in public_path:
+        # Files that are meant for another server come from this one.
+        local = page[0] | {"options": page[0]["options"] | {"public_path": "/"}}
+        return [local if use["name"] == "html" else use for use in uses], "/"
+    return uses, (public_path.rstrip("/") + "/" if public_path.startswith("/") else "/")
+
 def static_files_error(static_files):
     """Returns why `static_files`, output path to source, has invalid keys, or `None`."""
     for path in static_files:

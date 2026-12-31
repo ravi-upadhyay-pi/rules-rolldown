@@ -194,7 +194,7 @@ def html_plugin(
       name: Target name.
       title: Title of `index.html`; `App` by default.
       public_path: URL of the directory that the bundle is served from, or `./` for URLs relative to
-        each page. `rolldown_dev` serves from `/`.
+        each page. Local servers use the same path, or `/` if it is on another host.
       entries: Output names of the entries that `index.html` loads; all by default.
       template: Page to add tags to instead of an empty one; it must contain `</head>`.
       pages: Output path to `html_page(...)`, instead of only `index.html` as described by `title`,

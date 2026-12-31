@@ -156,6 +156,19 @@ rust_test(
     },
 )
 
+rust_test(
+    name = "dev_test",
+    srcs = ["dev_test.rs"],
+    crate_root = "dev_test.rs",
+    edition = "2024",
+    run_env = {
+        "ABSOLUTE_DEV": "$(exe :absolute_dev)",
+        "ABSOLUTE_DEV_WATCH": "$(exe :absolute_dev_watch)",
+        "THEMED_DEV": "$(exe :themed_dev)",
+        "THEMED_DEV_WATCH": "$(exe :themed_dev_watch)",
+    },
+)
+
 # These need an installed browser.
 rolldown_test(
     name = "lazy_test",

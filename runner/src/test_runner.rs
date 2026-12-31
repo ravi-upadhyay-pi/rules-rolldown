@@ -1,6 +1,6 @@
 //! Runs linked test bundles in Node, in Node with a simulated DOM, or in a real browser.
 
-use crate::serve::serve;
+use crate::serve::{Response, serve};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, ValueEnum};
 use rolldown_sourcemap::SourceMap;
@@ -146,7 +146,11 @@ fn run_in_browser(args: &TestArgs, entry: &str) -> Result<()> {
     });
     let server_site = Arc::clone(&site);
     thread::spawn(move || {
-        serve(&listener, |request| server_site.respond(&request.path, &request.body))
+        serve(&listener, |request| {
+            server_site
+                .respond(&request.path, &request.body)
+                .map_or(Response::NotFound, Response::Found)
+        })
     });
     let (mut command, _profile) = browser(args)?;
     let screenshot = args.screenshot.then(|| {

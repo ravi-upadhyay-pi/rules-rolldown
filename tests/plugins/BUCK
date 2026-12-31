@@ -116,6 +116,8 @@ rolldown_bundle(
         # The link has no use for the plugin of a library that is already compiled.
         "typed": ":typed",
     },
+    # Browser bundles have a server that links from sources, which needs the plugin.
+    platform = "neutral",
     plugins = [
         ":banner",
         ":html",

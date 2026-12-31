@@ -40,7 +40,7 @@ rolldown_test(
 
 ## The main guarantee
 
-**`prebundle` and `rolldown_dev` change how fast a build is, never what the program does.**
+**`prebundle` changes how fast a build is, never what the program does.**
 
 Each library is compiled one module at a time: `a.tsx` becomes `a.mjs`, with its imports left exactly
 as written. TypeScript without JSX that needs no options of its library stays as it is, because
@@ -61,8 +61,7 @@ To check a program yourself, link it from sources with `-c rolldown.force_raw=tr
 | Rule | Purpose |
 |---|---|
 | `rolldown_lib` | Files that belong together: code, stylesheets, and assets. |
-| `rolldown_bundle` | Links libraries into a directory. It has no sources of its own. |
-| `rolldown_dev` | Serves a bundle from sources and reloads the page after edits. |
+| `rolldown_bundle` | Links libraries into a directory, and serves it during development. It has no sources of its own. |
 | `rolldown_test` | Runs `*.test.*` files. A test fails by throwing. |
 | `rolldown_npm_lib` | One npm package. |
 | `rolldown_plugin` | A Rust plugin that libraries and bundles attach. |
@@ -159,18 +158,34 @@ change, but compiling and bundling stay cached as before.
 ### Static files
 
 `static_files = {"game.wasm": ":game", "img/logo.webp": "logo.webp"}` copies files into a bundle
-unchanged and serves them from `rolldown_dev`. A directory is copied with everything in it, and
-`static_files = {".": "public"}` puts its contents at the top of the output. An `index.html` there is
-the page itself. It loads entries by name, so give the bundle and dev targets the same one with
-`entries = {"app": ":main"}`.
-`html_plugin` writes a page of its own, so use one or the other.
+unchanged. A directory is copied with everything in it, and `static_files = {".": "public"}` puts its
+contents at the top of the output. An `index.html` there is the page itself. `html_plugin` writes a page
+of its own, so use one or the other.
 
-The dev server picks up edits to sources and checked-in static files by itself. After changing what a
-generated file is made from, such as a game compiled to WebAssembly, build the dev target again; the
-running server then switches to the new files.
+### Development servers
 
-`rolldown_dev` listens on this machine only. To reach it from another one, run
-`buck2 run //:dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
+A `rolldown_bundle` for browsers comes with two servers. Run them from the project root:
+
+| Target | What it serves |
+|---|---|
+| `buck2 run //:app_dev` | The bundle as it was built. It uses prebundled libraries and never changes. |
+| `buck2 run //:app_dev_watch` | The bundle from sources. It links again after every edit and reloads the page. |
+
+Both use `mode = "development"`, without `minify` and with source maps. Everything else is as in the
+bundle. If the bundle has no page, they add one that loads every entry.
+
+- `/admin` leads to `/admin/`, which is `admin/index.html`. Paths that name no file, such as `/users/7`,
+  get the nearest `index.html`, so client-side routes work.
+- Files are served from the `public_path` of `html_plugin`, or from `/` if it is on another host.
+- `:app_dev_watch` shows errors over the page and keeps the last good files until the code works again.
+  It can also start with broken code.
+- It watches sources, static files, and `default_inputs` of plugins. Files of npm packages are not
+  watched. After changing what a generated file is made from, build `:app_dev_watch` again; the running
+  server then switches to the new files.
+
+They listen on this machine only. To reach one from another machine, run
+`buck2 run //:app_dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
+The default port is 4173.
 
 ### Platform and mode
 
@@ -266,9 +281,6 @@ html_plugin(
 URLs start with `public_path`, which is `/` by default, so they work on pages of any depth and with
 client-side routes. `./` makes them relative to each page instead. Pages preload the chunks that their
 entries import. With `format = "iife"` they load a deferred script instead of a module.
-
-`rolldown_dev` serves from `/`, so give it a plugin without another `public_path`. It answers `/admin/`
-with `admin/index.html`.
 
 ### Tests
 
@@ -456,7 +468,8 @@ To migrate a repository step by step:
   `strict_execution_order = True` on the bundle to prevent that, at the cost of larger output.
 - A dynamic import first loads its stylesheets and then its code, not both at once.
 - Stylesheets have no source maps.
-- `rolldown_dev` reloads the page; it does not replace modules in place.
+- `:app_dev_watch` links the whole bundle again after an edit and reloads the page. It does not replace
+  modules in place.
 - Web workers need a bundle of their own.
 - Packages with native binaries are skipped when optional. Install scripts never run.
 
