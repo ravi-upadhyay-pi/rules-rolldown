@@ -52,7 +52,7 @@ fn add_transitive_package_writes_no_public_target() {
         .map(|(path, _)| path.as_str())
         .collect();
     assert!(files.contains_key("ms/2.1.3/BUCK"));
-    assert_eq!(public, ["scopes/demo/clock/BUCK"]);
+    assert_eq!(public, ["scopes/demo/clock/1.2.0/BUCK"]);
 }
 
 /// Adds `packages` to an empty store in a temporary workspace laid out like this repository.

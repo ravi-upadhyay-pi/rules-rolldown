@@ -221,12 +221,13 @@ impl Host {
         let packages = graph.packages.iter().enumerate();
         let packages =
             packages.map(|(index, package)| (root.join(&package.directory), index)).collect();
+        let npm = NpmResolver::new(root, &graph.packages, bundle.platform, bundle.mode);
         Ok(Host {
             root: root.to_path_buf(),
             graph,
             compiled,
             packages,
-            npm: NpmResolver::new(bundle.platform, bundle.mode),
+            npm,
             platform: bundle.platform,
             mode: bundle.mode,
             minify: bundle.minify,
@@ -361,8 +362,7 @@ impl Host {
                 }))
             }
             Target::Package { package, subpath } => {
-                let package = &self.graph.packages[package];
-                let target = self.npm.resolve_package(&self.root, package, &subpath, is_require)?;
+                let target = self.npm.resolve_package(package, &subpath, is_require)?;
                 Ok(target.map(npm_output))
             }
         }
@@ -387,9 +387,9 @@ impl Host {
     fn check_peers(&self) -> Result<()> {
         let loaded = self.loaded_packages.lock().unwrap_or_else(PoisonError::into_inner);
         let packages: Vec<_> = loaded.iter().map(|index| &self.graph.packages[*index]).collect();
-        for package in &packages {
-            for peer in NpmResolver::peers(&self.root, package)? {
-                let copies = packages.iter().filter(|package| package.name == peer);
+        for (package, index) in packages.iter().zip(loaded.iter()) {
+            for peer in self.npm.peers(*index)? {
+                let copies = packages.iter().filter(|package| package.name == *peer);
                 let copies: Vec<_> = copies.map(|package| package.id.as_str()).collect();
                 ensure!(
                     copies.len() < 2,

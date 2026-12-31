@@ -2,14 +2,21 @@
 
 load("@rules_rolldown//:defs.bzl", "rolldown_npm_lib")
 
+extract_archive(
+    name = "react-dom-19.1.0.tgz",
+    src = "//tests/npm_store/npm:registry/react-dom-19.1.0.tgz",
+    strip_prefix = "package",
+    type = "tar.gz",
+    visibility = [],
+)
+
 rolldown_npm_lib(
-    name = "19.1.0",
-    integrity = "sha512-zR7MjzxxGZ1wVYhKzrMNTQD8ubYUPQabfgGVVncS9f2BfaYYBKaRg5KpupSPNWOJptei6TmJ148AL7+xnq5M7A==",
+    name = "react-dom",
     package_name = "react-dom",
-    tarball = "//tests/npm_store/npm:registry/react-dom-19.1.0.tgz",
-    visibility = ["//tests/npm_store/npm/..."],
+    src = ":react-dom-19.1.0.tgz",
+    visibility = ["PUBLIC"],
     deps = {
-        "react": "//tests/npm_store/npm/react/19.1.0:19.1.0",
-        "scheduler": "//tests/npm_store/npm/scheduler/0.26.0:0.26.0",
+        "react": "//tests/npm_store/npm/react/19.1.0:react",
+        "scheduler": "//tests/npm_store/npm/scheduler/0.26.0:scheduler",
     },
 )

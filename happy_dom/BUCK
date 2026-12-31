@@ -1,4 +1,4 @@
-load("//:defs.bzl", "npm_packages", "rolldown_bundle", "rolldown_lib")
+load("//:defs.bzl", "npm_lock_test", "npm_packages", "rolldown_bundle", "rolldown_lib")
 load(":npm_lock.json", lock = "value")
 
 rolldown_bundle(
@@ -16,3 +16,9 @@ rolldown_lib(
 )
 
 npm_packages(lock)
+
+npm_lock_test(
+    name = "npm_lock_test",
+    generated = "npm_lock.json",
+    lockfile = "package-lock.json",
+)

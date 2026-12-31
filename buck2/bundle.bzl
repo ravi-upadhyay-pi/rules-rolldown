@@ -24,7 +24,7 @@ def _libraries(ctx, infos, mode, raw):
     return libraries
 
 def _run_bundle(ctx, spec, allow_cache_upload = None):
-    out = ctx.actions.declare_output("dist", dir = True)
+    out = ctx.actions.declare_output("dist", dir = True, has_content_based_path = True)
     extra = {} if allow_cache_upload == None else {"allow_cache_upload": allow_cache_upload}
     ctx.actions.run(
         cmd_args(

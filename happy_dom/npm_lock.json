@@ -9,6 +9,7 @@
       "integrity": "sha512-Xd2FwCdm0cAZ+EG0upp69tpxBT9jtvVxaZv1lnbgWsNaZyEuPs0PojYgvCmtQ1RRdRCYCyWTeLjn3Z0aSxDchA==",
       "sha256": "cd12ed8b0fe0fd1ec18250dd5b8d79b2109abc30d159b4b32808f6012b5e280f",
       "size_bytes": 5027,
+      "strip_prefix": "package",
       "url": "https://registry.npmjs.org/@happy-dom/global-registrator/-/global-registrator-20.14.6.tgz",
       "deps": {
         "@types/node": "@types/node@26.6.12",
@@ -21,6 +22,7 @@
       "integrity": "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==",
       "sha256": "6f95258fb2191ed1bd8b5c4e5408e90493e21d33458e14223328612bb2dd7cc2",
       "size_bytes": 480435,
+      "strip_prefix": "node",
       "url": "https://registry.npmjs.org/@types/node/-/node-26.6.12.tgz",
       "deps": {
         "undici-types": "undici-types@8.9.0"
@@ -32,6 +34,7 @@
       "integrity": "sha512-c2AKvDT8ToxLIOUlN51gTiHXflsfIFisS4pO7pDPoKouJCESkhZnEy623gwP9laCy5lnLDAw1vAzu2vM2YLOrA==",
       "sha256": "db212b8ed3c2dbf77fb0c0f129de9b90aa1053b8e640cedb76c9e154fa46f3d3",
       "size_bytes": 3053,
+      "strip_prefix": "whatwg-mimetype",
       "url": "https://registry.npmjs.org/@types/whatwg-mimetype/-/whatwg-mimetype-3.0.2.tgz",
       "deps": {}
     },
@@ -41,6 +44,7 @@
       "integrity": "sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==",
       "sha256": "9d774304de5397f58da47b31f68b69cf0ff84ef7b1087cf4fea27729f8db83fe",
       "size_bytes": 6029,
+      "strip_prefix": "ws",
       "url": "https://registry.npmjs.org/@types/ws/-/ws-8.18.2.tgz",
       "deps": {
         "@types/node": "@types/node@26.6.12"
@@ -52,6 +56,7 @@
       "integrity": "sha512-nEh+kZOPY1w+gcCMobZ6ETUp9WfibndnosbpwB1iJk/8Gt5ZF2bhS6+B6bPYz424KtwsR6Rflc3tCz1/ghX2dQ==",
       "sha256": "f73cfcb821a2cede2090673c1b533ec18fc8f82afd4e6006ffe538086abb4a2e",
       "size_bytes": 6238,
+      "strip_prefix": "package",
       "url": "https://registry.npmjs.org/buffer-image-size/-/buffer-image-size-0.6.4.tgz",
       "deps": {
         "@types/node": "@types/node@26.6.12"
@@ -63,6 +68,7 @@
       "integrity": "sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA==",
       "sha256": "554b7e2a79fa9eda0439714011fa42d77c6829842faa91e022070015bfd483a0",
       "size_bytes": 113587,
+      "strip_prefix": "package",
       "url": "https://registry.npmjs.org/entities/-/entities-7.0.1.tgz",
       "deps": {}
     },
@@ -72,6 +78,7 @@
       "integrity": "sha512-5DDsf4QmEIlRL6NkCv/fxSjYHHkZceL/IaYQdJc2h3G7DRTEai++VTjbfL0LB9geW2VrA3+vrjF3Efx+OTtX0Q==",
       "sha256": "86d93dcc500c64adedf8818b7140d0b0d28fab67ababf8379b0f242b631984ad",
       "size_bytes": 1379393,
+      "strip_prefix": "package",
       "url": "https://registry.npmjs.org/happy-dom/-/happy-dom-20.14.6.tgz",
       "deps": {
         "@types/node": "@types/node@26.6.12",
@@ -89,6 +96,7 @@
       "integrity": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==",
       "sha256": "3a587851ccbf1021b20eac8a38eb819d7e2a1ab77aa477cb24cae5473a3e78c6",
       "size_bytes": 29764,
+      "strip_prefix": "package",
       "url": "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
       "deps": {}
     },
@@ -98,6 +106,7 @@
       "integrity": "sha512-nt+N2dzIutVRxARx1nghPKGv1xHikU7HKdfafKkLNLindmPU/ch3U31NOCGGA/dmPcmb1VlofO0vnKAcsm0o/Q==",
       "sha256": "20a19c2f06097c0dfb55be422996fdc3fb2ff20bb39628621700a39a7f7b17eb",
       "size_bytes": 5309,
+      "strip_prefix": "package",
       "url": "https://registry.npmjs.org/whatwg-mimetype/-/whatwg-mimetype-3.0.0.tgz",
       "deps": {}
     },
@@ -107,6 +116,7 @@
       "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
       "sha256": "59990f8b4b3109a7ad3ce00796bf5bfc59a87e2897e9d104b799e0517339ac76",
       "size_bytes": 36752,
+      "strip_prefix": "package",
       "url": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
       "deps": {}
     }

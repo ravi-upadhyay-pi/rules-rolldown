@@ -67,6 +67,7 @@ impl Resolver<'_> {
                 .with_context(|| format!("{key} has no integrity hash"))?,
             sha256: None,
             size_bytes: None,
+            strip_prefix: None,
             url: (self.locate)(&details.dist.tarball)?,
             version,
             deps: Names::new(),

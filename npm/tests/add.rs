@@ -1,5 +1,8 @@
 //! `rolldown-npm add` resolves like npm, from a registry saved on disk.
 
+mod archive;
+
+use archive::tarball;
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_STANDARD_NO_PAD};
 use rolldown_npm::add::add;
@@ -11,7 +14,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
 use std::cell::RefCell;
 use std::fs;
+use std::path::Path;
 use tempfile::{TempDir, tempdir};
+
+/// A package holding only `manifest`, which every tarball in the registry is with `{}`.
+fn manifest_tarball(manifest: &str) -> Vec<u8> {
+    tarball(&[("package/package.json", manifest)])
+}
 
 /// Saves metadata for packages given as `(name, latest, {version: metadata})`.
 fn registry(packages: &[(&str, &str, Value)]) -> (TempDir, Registry) {
@@ -19,8 +28,7 @@ fn registry(packages: &[(&str, &str, Value)]) -> (TempDir, Registry) {
     for (name, latest, versions) in packages {
         let mut versions = versions.clone();
         for (version, metadata) in versions.as_object_mut().unwrap() {
-            metadata["dist"] =
-                json!({"tarball": format!("{name}-{version}.tgz"), "integrity": "sha512-x"});
+            metadata["dist"] = json!({"tarball": format!("{name}-{version}.tgz"), "integrity": sri_sha512(&manifest_tarball("{}"))});
         }
         let path = directory.path().join(format!("{name}.json"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -74,6 +82,7 @@ fn add_all(commands: &[&[&str]]) -> Packages {
     for requests in commands {
         try_add(&mut packages, requests).unwrap();
     }
+    digest::populate(&mut packages, None, &|_| Ok(manifest_tarball("{}"))).unwrap();
     packages
 }
 
@@ -156,15 +165,12 @@ fn write_makes_only_requested_packages_public() {
     // Act: write it.
     store::write(directory.path(), "//npm", &packages).unwrap();
 
-    // Assert: the scope has its own directory, and `ms` has no public alias.
+    // Assert: the scope has its own directory, and only the requested package is public.
     let read = |path: &str| fs::read_to_string(directory.path().join(path)).unwrap();
-    assert!(
-        read("scopes/demo/clock/BUCK")
-            .contains(r#"package = "//npm/scopes/demo/clock/1.2.0:1.2.0""#)
-    );
-    assert!(read("scopes/demo/clock/1.2.0/BUCK").contains(r#""ms": "//npm/ms/2.1.3:2.1.3""#));
+    let clock = read("scopes/demo/clock/1.2.0/BUCK");
+    assert!(clock.contains(r#"visibility = ["PUBLIC"]"#), "{clock}");
+    assert!(clock.contains(r#""ms": "//npm/ms/2.1.3:ms""#), "{clock}");
     assert!(read("ms/2.1.3/BUCK").contains(r#"visibility = ["//npm/..."]"#));
-    assert!(!directory.path().join("ms/BUCK").exists());
 }
 
 #[test]
@@ -172,14 +178,14 @@ fn write_removes_packages_that_are_gone() {
     // Arrange: a store that once held `react`, next to a file somebody wrote.
     let directory = tempdir().unwrap();
     store::write(directory.path(), "//npm", &add_all(&[&["react", "ms"]])).unwrap();
-    fs::write(directory.path().join("ms/BUCK"), "# written by hand").unwrap();
+    fs::write(directory.path().join("ms/3.0.0/BUCK"), "# written by hand").unwrap();
 
     // Act: write a store without either package.
     store::write(directory.path(), "//npm", &add_all(&[&["scheduler"]])).unwrap();
 
     // Assert: only generated files were removed.
     assert!(!directory.path().join("react").exists());
-    assert!(directory.path().join("ms/BUCK").exists());
+    assert!(directory.path().join("ms/3.0.0/BUCK").exists());
     assert!(directory.path().join("scheduler/0.27.0/BUCK").exists());
 }
 
@@ -193,6 +199,7 @@ fn http_package(
         name: name.into(),
         version: "1.0.0".into(),
         integrity: integrity.into(),
+        strip_prefix: sha256.as_ref().map(|_| "package".into()),
         sha256,
         size_bytes,
         url: format!("https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"),
@@ -214,65 +221,73 @@ fn hex_sha256(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn write_emits_sha256_and_size_bytes_in_buck_for_http_packages() {
-    // Arrange: a store with one HTTP package carrying sha256 + size_bytes and one legacy package.
-    let mut packages = Packages::default();
+fn write_http_package_renders_download_attributes() {
+    // Arrange: a store with one HTTP package that nobody requested.
     let sha256 = "a".repeat(64);
-    packages.packages.insert(
-        "ms@1.0.0".into(),
-        http_package("ms", "sha512-abc", Some(sha256.clone()), Some(1234)),
-    );
-    packages
-        .packages
-        .insert("legacy@1.0.0".into(), http_package("legacy", "sha512-def", None, None));
-    let directory = tempdir().unwrap();
-
-    // Act: write the store.
-    store::write(directory.path(), "//npm", &packages).unwrap();
-
-    // Assert: `sha256` and `size_bytes` are written only when set.
-    let buck = fs::read_to_string(directory.path().join("ms/1.0.0/BUCK")).unwrap();
-    assert!(buck.contains(&format!("    sha256 = \"{sha256}\",\n")), "{buck}");
-    assert!(buck.contains("    size_bytes = 1234,\n"), "{buck}");
-    assert!(
-        buck.contains("    url = \"https://registry.npmjs.org/ms/-/ms-1.0.0.tgz\",\n"),
-        "{buck}"
-    );
-    let legacy_buck = fs::read_to_string(directory.path().join("legacy/1.0.0/BUCK")).unwrap();
-    assert!(!legacy_buck.contains("sha256"), "{legacy_buck}");
-    assert!(!legacy_buck.contains("size_bytes"), "{legacy_buck}");
-}
-
-#[test]
-fn write_omits_orphan_and_malformed_size_bytes_in_buck() {
-    // Arrange: one HTTP package with `size_bytes` but no `sha256`, and one with malformed `sha256`.
+    let package = http_package("ms", "sha512-abc", Some(sha256), Some(1234));
     let mut packages = Packages::default();
-    packages
-        .packages
-        .insert("orphan@1.0.0".into(), http_package("orphan", "sha512-a", None, Some(99)));
-    packages.packages.insert(
-        "bad@1.0.0".into(),
-        http_package("bad", "sha512-b", Some("not-a-hex-sha256".into()), Some(88)),
-    );
+    packages.packages.insert("ms@1.0.0".into(), package);
     let directory = tempdir().unwrap();
 
     // Act: write the store.
     store::write(directory.path(), "//npm", &packages).unwrap();
 
-    // Assert: Buck2 emits neither `sha256` nor `size_bytes` for either package.
-    let orphan_buck = fs::read_to_string(directory.path().join("orphan/1.0.0/BUCK")).unwrap();
-    assert!(!orphan_buck.contains("sha256"), "{orphan_buck}");
-    assert!(!orphan_buck.contains("size_bytes"), "{orphan_buck}");
-    let bad_buck = fs::read_to_string(directory.path().join("bad/1.0.0/BUCK")).unwrap();
-    assert!(!bad_buck.contains("sha256"), "{bad_buck}");
-    assert!(!bad_buck.contains("size_bytes"), "{bad_buck}");
+    // Assert: the target has everything Buck2 needs to download the tarball, and no npm hash.
+    assert_eq!(
+        fs::read_to_string(directory.path().join("ms/1.0.0/BUCK")).unwrap(),
+        r#"# Generated by rolldown-npm. Do not edit.
+
+load("@rules_rolldown//:defs.bzl", "rolldown_npm_lib")
+
+http_archive(
+    name = "ms-1.0.0.tgz",
+    has_content_based_path = True,
+    sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    size_bytes = 1234,
+    strip_prefix = "package",
+    type = "tar.gz",
+    urls = ["https://registry.npmjs.org/ms/-/ms-1.0.0.tgz"],
+    visibility = [],
+)
+
+rolldown_npm_lib(
+    name = "ms",
+    package_name = "ms",
+    src = ":ms-1.0.0.tgz",
+    visibility = ["//npm/..."],
+)
+"#
+    );
 }
 
 #[test]
-fn populate_reuses_cached_fetches_new_and_skips_local() {
-    // Arrange: one cached HTTP package, one new HTTP package, and one local `file:` package.
-    let cached_bytes = b"cached-tarball";
-    let fresh_bytes = b"fresh-tarball-bytes";
+fn write_missing_digest_fails() {
+    // Arrange: packages that lack one part of their digest, or whose directory is unsafe.
+    let complete = http_package("ms", "", Some("a".repeat(64)), Some(1));
+    let incomplete = [
+        Package { sha256: None, ..complete.clone() },
+        Package { size_bytes: None, ..complete.clone() },
+        Package { strip_prefix: None, ..complete.clone() },
+        Package { strip_prefix: Some("a\", b = \"".into()), ..complete.clone() },
+        Package { strip_prefix: Some("../package".into()), ..complete },
+    ];
+
+    // Act: write a store for each.
+    let errors = incomplete.map(|package| {
+        let mut packages = Packages::default();
+        packages.packages.insert("ms@1.0.0".into(), package);
+        store::write(tempdir().unwrap().path(), "//npm", &packages).unwrap_err().to_string()
+    });
+
+    // Assert: each error names the package.
+    assert_eq!(errors, ["ms@1.0.0 has no valid digest"; 5]);
+}
+
+#[test]
+fn populate_partly_cached_fetches_only_new() {
+    // Arrange: one cached package and two new ones, of which one is a local `file:` package.
+    let cached_bytes = &manifest_tarball(r#"{"name": "cached"}"#);
+    let fresh_bytes = &manifest_tarball("{}");
     let mut existing = Packages::default();
     existing.packages.insert(
         "cached@1.0.0".into(),
@@ -295,7 +310,7 @@ fn populate_reuses_cached_fetches_new_and_skips_local() {
         "local@1.0.0".into(),
         Package {
             url: "file:registry/local-1.0.0.tgz".into(),
-            ..http_package("local", "sha512-unused", None, None)
+            ..http_package("local", &sri_sha512(fresh_bytes), None, None)
         },
     );
     let fetched = RefCell::new(Vec::new());
@@ -307,14 +322,16 @@ fn populate_reuses_cached_fetches_new_and_skips_local() {
     })
     .unwrap();
 
-    // Assert: only `fresh` was fetched; `cached` was reused and `local` was untouched.
-    assert_eq!(*fetched.borrow(), vec!["https://registry.npmjs.org/fresh/-/fresh-1.0.0.tgz"]);
+    // Assert: `cached` was reused, and both others were fetched.
+    assert_eq!(
+        *fetched.borrow(),
+        ["https://registry.npmjs.org/fresh/-/fresh-1.0.0.tgz", "file:registry/local-1.0.0.tgz"]
+    );
     assert_eq!(packages.packages["cached@1.0.0"].sha256, Some(hex_sha256(cached_bytes)));
     assert_eq!(packages.packages["cached@1.0.0"].size_bytes, Some(cached_bytes.len() as u64));
     assert_eq!(packages.packages["fresh@1.0.0"].sha256, Some(hex_sha256(fresh_bytes)));
     assert_eq!(packages.packages["fresh@1.0.0"].size_bytes, Some(fresh_bytes.len() as u64));
-    assert_eq!(packages.packages["local@1.0.0"].sha256, None);
-    assert_eq!(packages.packages["local@1.0.0"].size_bytes, None);
+    assert_eq!(packages.packages["local@1.0.0"].sha256, Some(hex_sha256(fresh_bytes)));
 }
 
 #[test]
@@ -336,7 +353,7 @@ fn populate_integrity_mismatch_fails() {
 #[test]
 fn populate_malformed_existing_sha256_recomputes() {
     // Arrange: a package already carrying a malformed `sha256` and a `size_bytes`.
-    let bytes = b"real-tarball";
+    let bytes = &manifest_tarball("{}");
     let mut packages = Packages::default();
     packages.packages.insert(
         "pkg@1.0.0".into(),
@@ -354,7 +371,7 @@ fn populate_malformed_existing_sha256_recomputes() {
 #[test]
 fn populate_duplicate_url_and_integrity_downloads_once() {
     // Arrange: two peer-dependency copies pointing at the same tarball URL and integrity hash.
-    let bytes = b"shared-peer-tarball";
+    let bytes = &manifest_tarball("{}");
     let integrity = sri_sha512(bytes);
     let mut packages = Packages::default();
     packages.packages.insert("pkg@1.0.0(a@1)".into(), http_package("pkg", &integrity, None, None));
@@ -377,7 +394,7 @@ fn populate_duplicate_url_and_integrity_downloads_once() {
 #[test]
 fn compute_multi_entry_sri_strongest_match_passes() {
     // Arrange: an SRI string with a non-matching sha256 and a matching sha512.
-    let bytes = b"sri-payload";
+    let bytes = &manifest_tarball("{}");
     let integrity = format!("{} {}", sri_sha256(b"other"), sri_sha512(bytes));
 
     // Act: compute and verify the digest.
@@ -391,7 +408,7 @@ fn compute_multi_entry_sri_strongest_match_passes() {
 #[test]
 fn compute_multi_entry_sri_strongest_mismatch_fails() {
     // Arrange: an SRI string with a valid sha256 alongside a mismatched sha512.
-    let bytes = b"sri-payload";
+    let bytes = &manifest_tarball("{}");
     let integrity = format!("{} {}", sri_sha256(bytes), sri_sha512(b"tampered"));
 
     // Act: compute and verify the digest.
@@ -404,7 +421,7 @@ fn compute_multi_entry_sri_strongest_mismatch_fails() {
 #[test]
 fn compute_sri_options_and_unpadded_base64_passes() {
     // Arrange: an SRI string with unpadded base64, a `?options` suffix, and a sibling wrong entry.
-    let bytes = b"sri-options-payload";
+    let bytes = &manifest_tarball("{}");
     let unpadded = BASE64_STANDARD_NO_PAD.encode(Sha512::digest(bytes));
     let integrity = format!("{} SHA512-{unpadded}?ct=application/octet-stream", sri_sha512(b"old"));
 
@@ -414,4 +431,158 @@ fn compute_sri_options_and_unpadded_base64_passes() {
     // Assert: options are stripped, unpadded base64 decodes, and any strongest-group match passes.
     assert_eq!(digest.sha256, hex_sha256(bytes));
     assert_eq!(digest.size_bytes, bytes.len() as u64);
+}
+
+#[test]
+fn compute_supported_layouts_records_strip_prefix() {
+    // Arrange: packages in various directories, with files that must not count as their manifest.
+    let layouts: [(&[&str], &str); 8] = [
+        (&["package/package.json", "package/cjs/package.json"], "package"),
+        (&["stray", "react/cjs/package.json", "react/package.json"], "react"),
+        (&["./package/index.js", "./package/package.json"], "./package"),
+        (&["package.json", "index.js"], ""),
+        (&["./package.json", "./index.js"], ""),
+        (&["package.json", "cjs/package.json", "esm/package.json"], ""),
+        (&["./package.json", "./cjs/package.json"], ""),
+        (&["foo/package.json/", "package/package.json"], "package"),
+    ];
+
+    // Act: compute the digest of each.
+    let prefixes = layouts.map(|(paths, _)| try_strip_prefix(paths).unwrap());
+
+    // Assert: each names the directory as the tarball spells it.
+    assert_eq!(prefixes, layouts.map(|(_, prefix)| prefix));
+}
+
+#[test]
+fn compute_ambiguous_or_unsafe_layouts_fails() {
+    // Arrange: tarballs whose package is missing, ambiguous, or in a directory that is unsafe to use.
+    let layouts: [(&[&str], &str); 15] = [
+        (&["package/index.js"], "no top-level directory has"),
+        (&["foo/package.json/"], "no top-level directory has"),
+        (&["package/cjs/package.json"], "no top-level directory has"),
+        (&["a/package.json", "b/package.json"], "in several places"),
+        (&["./package/package.json", "package/package.json"], "in several places"),
+        (&["package/package.json", "./package/index.js"], "is not spelled like"),
+        (&["./package/package.json", "package/index.js"], "is not spelled like"),
+        (&["package/./package.json"], "unusual path"),
+        (&["././package/package.json"], "unusual path"),
+        (&["../package/package.json"], "unusual path"),
+        (&["/package.json"], "unusual path"),
+        (&["-rf/package.json"], "cannot unpack"),
+        (&["pack*/package.json"], "cannot unpack"),
+        (&["pack\"age/package.json"], "cannot unpack"),
+        (&["pack\nage/package.json"], "cannot unpack"),
+    ];
+
+    // Act: compute the digest of each.
+    let errors = layouts.map(|(paths, _)| try_strip_prefix(paths).unwrap_err().to_string());
+
+    // Assert: each error explains the problem.
+    for (error, (paths, expected)) in errors.iter().zip(layouts) {
+        assert!(error.contains(expected), "{paths:?}: {error}");
+    }
+}
+
+#[test]
+fn compute_corrupt_gzip_fails() {
+    // Arrange: a tarball that was cut off, with the matching npm hash.
+    let mut bytes = manifest_tarball("{}");
+    bytes.truncate(bytes.len() / 2);
+
+    // Act: compute the digest.
+    let result = digest::compute(&bytes, &sri_sha512(&bytes));
+
+    // Assert: it is not recorded.
+    assert!(result.is_err());
+}
+
+#[test]
+fn populate_missing_strip_prefix_fetches_again() {
+    // Arrange: a digest from before `strip_prefix` was recorded, both in place and to be reused.
+    let bytes = tarball(&[("react/package.json", "{}")]);
+    let complete = http_package("react", &sri_sha512(&bytes), Some(hex_sha256(&bytes)), Some(1));
+    let mut packages = Packages::default();
+    let package = Package { strip_prefix: None, ..complete };
+    packages.packages.insert("react@1.0.0".into(), package);
+    let existing: Packages = serde_json::from_str(&packages.to_json().unwrap()).unwrap();
+
+    // Act: populate digests.
+    digest::populate(&mut packages, Some(&existing), &|_| Ok(bytes.clone())).unwrap();
+
+    // Assert: the tarball was looked at again.
+    assert_eq!(packages.packages["react@1.0.0"].strip_prefix.as_deref(), Some("react"));
+}
+
+#[test]
+fn write_unusual_strip_prefix_renders_it() {
+    // Arrange: one package in a directory of its own name, and one without any.
+    let mut packages = Packages::default();
+    for (name, strip_prefix) in [("react", "react"), ("flat", "")] {
+        let package = http_package(name, "", Some("a".repeat(64)), Some(1));
+        let package = Package { strip_prefix: Some(strip_prefix.into()), ..package };
+        packages.packages.insert(format!("{name}@1.0.0"), package);
+    }
+    let directory = tempdir().unwrap();
+
+    // Act: write the store.
+    store::write(directory.path(), "//npm", &packages).unwrap();
+
+    // Assert: the directory is stripped if there is one.
+    let [react, flat] = ["react", "flat"]
+        .map(|name| fs::read_to_string(directory.path().join(name).join("1.0.0/BUCK")).unwrap());
+    assert!(react.contains("    strip_prefix = \"react\",\n"), "{react}");
+    assert!(!flat.contains("strip_prefix"), "{flat}");
+}
+
+#[test]
+fn write_shared_local_tarball_lists_it_once() {
+    // Arrange: two copies of a package that differ only in their peers.
+    let package = http_package("ms", "", Some("a".repeat(64)), Some(1));
+    let package = Package { url: "file:registry/ms.tgz".into(), ..package };
+    let mut packages = Packages::default();
+    packages.packages.insert("ms@1.0.0".into(), package.clone());
+    packages.packages.insert("ms@1.0.0_copy".into(), package);
+    let directory = tempdir().unwrap();
+
+    // Act: write the store.
+    store::write(directory.path(), "//npm", &packages).unwrap();
+
+    // Assert: the tarball has one target.
+    let buck = fs::read_to_string(directory.path().join("BUCK")).unwrap();
+    assert_eq!(buck.matches("registry/ms.tgz").count(), 1, "{buck}");
+}
+
+#[test]
+fn store_label_normalizes_relative_dirs_and_rejects_cell_root() {
+    // Arrange: a workspace with `.buckconfig` and nested directories.
+    let workspace = tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(root.join(".buckconfig"), "").unwrap();
+    let nested = root.join("a/b");
+    fs::create_dir_all(&nested).unwrap();
+
+    // Act: resolve legal relative paths and cell-root / escaping paths.
+    let parent_npm = store::label(&nested, Path::new("../npm")).unwrap();
+    let dot_sub = store::label(&root.join("a"), Path::new(".")).unwrap();
+    let cell_root_dot = store::label(root, Path::new(".")).unwrap_err();
+    let cell_root_parent = store::label(&nested, Path::new("../..")).unwrap_err();
+    let outside = store::label(&nested, Path::new("../../..")).unwrap_err();
+
+    // Assert: relative paths normalize cleanly and cell-root/escaping paths fail clearly.
+    assert_eq!(parent_npm, "//a/npm");
+    assert_eq!(dot_sub, "//a");
+    assert!(cell_root_dot.to_string().contains("cannot be at the cell root"), "{cell_root_dot}");
+    assert!(
+        cell_root_parent.to_string().contains("cannot be at the cell root"),
+        "{cell_root_parent}"
+    );
+    assert!(outside.to_string().contains("no .buckconfig above the store"), "{outside}");
+}
+
+/// The directory recorded for a tarball with empty files at `paths`.
+fn try_strip_prefix(paths: &[&str]) -> anyhow::Result<String> {
+    let files: Vec<_> = paths.iter().map(|path| (*path, "")).collect();
+    let bytes = tarball(&files);
+    Ok(digest::compute(&bytes, &sri_sha512(&bytes))?.strip_prefix)
 }

@@ -2,10 +2,17 @@
 
 load("@rules_rolldown//:defs.bzl", "rolldown_npm_lib")
 
+extract_archive(
+    name = "ms-3.0.0.tgz",
+    src = "//tests/npm_store/npm:registry/ms-3.0.0.tgz",
+    strip_prefix = "package",
+    type = "tar.gz",
+    visibility = [],
+)
+
 rolldown_npm_lib(
-    name = "3.0.0",
-    integrity = "sha512-a/DXg1SkdYVMs2cfec/iOLBzAW5GFaL4Y0IuCxIlm8wP7U7JdeSCrfqh84/ylviPAu2S0tY7e33lDrAY9tXJdA==",
+    name = "ms",
     package_name = "ms",
-    tarball = "//tests/npm_store/npm:registry/ms-3.0.0.tgz",
-    visibility = ["//tests/npm_store/npm/..."],
+    src = ":ms-3.0.0.tgz",
+    visibility = ["PUBLIC"],
 )

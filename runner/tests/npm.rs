@@ -369,3 +369,42 @@ fn link_package_entry_uses_its_main_export() {
     // Assert: the package's own `main` was the entry.
     assert_eq!(logs, ["ran"]);
 }
+
+#[test]
+fn link_unused_package_is_not_read() {
+    // Arrange: an app that never imports a package whose `package.json` is malformed.
+    let project = Project::new()
+        .package("broken@1.0.0", &[("package.json", "{")], json!({}))
+        .library("//app", &[("app/main.ts", "log('ran');")], json!({}));
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: the malformed file did not matter.
+    assert_eq!(logs, ["ran"]);
+}
+
+#[test]
+fn link_package_with_empty_name_uses_its_exports_by_path() {
+    // Arrange: a package with `exports` and an empty name, which cannot refer to itself.
+    let project = Project::new()
+        .package(
+            "nameless@1.0.0",
+            &[
+                ("package.json", r#"{"name": "", "main": "index.js", "exports": "./index.js"}"#),
+                ("index.js", "module.exports = 'found';"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import value from 'nameless';\nlog(value);")],
+            json!({"deps": {"nameless": "nameless@1.0.0"}}),
+        );
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: the package was found through `main`.
+    assert_eq!(logs, ["found"]);
+}

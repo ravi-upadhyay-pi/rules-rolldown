@@ -13,13 +13,13 @@ rolldown_lib(
     module_name = "@app/ui",
     exports = {".": "button.tsx"},
     prebundle = True,
-    deps = ["//npm/react"],
+    deps = ["//npm/react/19.1.0:react"],
 )
 
 rolldown_lib(
     name = "main",
     srcs = ["main.tsx"],
-    deps = [":ui", "//npm/react", "//npm/react-dom"],
+    deps = [":ui", "//npm/react/19.1.0:react", "//npm/react-dom/19.1.0:react-dom"],
 )
 
 rolldown_bundle(name = "app", entry = ":main", minify = True)
@@ -28,7 +28,7 @@ rolldown_test(
     name = "ui_test",
     srcs = ["button.test.tsx"],
     associates = [":ui"],
-    deps = ["//npm/react", "//npm/react-dom"],
+    deps = ["//npm/react/19.1.0:react", "//npm/react-dom/19.1.0:react-dom"],
 )
 ```
 
@@ -81,8 +81,8 @@ rolldown_lib(
     name = "ui",
     srcs = ["button.tsx"],
     typecheck = True,
-    types = ["//npm/scopes/types/react"],
-    deps = ["//npm/react"],
+    types = ["//npm/scopes/types/react/19.1.0:react"],
+    deps = ["//npm/react/19.1.0:react"],
 )
 ```
 
@@ -176,15 +176,15 @@ buck2 run rules_rolldown//:npm -- add react react-dom @scope/name@^1.2 --dir npm
 ```
 
 ```text
-npm/tarballs.json           versions, URLs, and hashes
-npm/react/BUCK              //npm/react, the default version
-npm/react/19.1.0/BUCK       //npm/react/19.1.0
-npm/scopes/scope/name/BUCK  //npm/scopes/scope/name, for @scope/name
+npm/tarballs.json                 versions, URLs, and hashes
+npm/react/19.1.0/BUCK             //npm/react/19.1.0:react
+npm/scopes/scope/name/1.2.0/BUCK  //npm/scopes/scope/name/1.2.0:name, for @scope/name
 ```
 
 Dependencies are added too, reusing versions that are already present, but only packages you name are
-visible outside the store. A build downloads only the packages it uses. The store can live in a cell of
-its own and be used as `my_packages//npm/react`.
+visible outside the store. The tool checks each tarball against the hash that npm publishes and
+records its SHA-256, which Buck2 verifies. A build downloads only the packages it uses. The store
+can live in a cell of its own and be used as `my_packages//npm/react/19.1.0:react`.
 
 ### Existing npm repositories
 
@@ -208,7 +208,8 @@ load(":npm_lock.json", lock = "value")
 npm_packages(lock)  # :react, :@scope/name
 ```
 
-`lock --check` fails when `npm_lock.json` is out of date.
+`npm_lock_test(name = ..., lockfile = "pnpm-lock.yaml", generated = "npm_lock.json")` fails when the
+generated file is out of date.
 
 To use a checked-out repository directly, point at its `package.json`:
 
@@ -217,7 +218,7 @@ rolldown_npm_lib(
     name = "greeting",
     package_json = "third_party/greeting/package.json",
     srcs = glob(["third_party/greeting/**"]),
-    deps = ["//npm/react"],
+    deps = ["//npm/react/19.1.0:react"],
 )
 ```
 

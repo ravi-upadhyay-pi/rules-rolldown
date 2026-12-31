@@ -2,7 +2,7 @@
 
 load(
     "//buck2:defs.bzl",
-    _npm_alias = "npm_alias",
+    _npm_lock_test = "npm_lock_test",
     _npm_packages = "npm_packages",
     _npm_tarball_files = "npm_tarball_files",
     _plugin = "plugin",
@@ -15,7 +15,7 @@ load(
     _rolldown_toolchain = "rolldown_toolchain",
 )
 
-npm_alias = _npm_alias
+npm_lock_test = _npm_lock_test
 npm_packages = _npm_packages
 npm_tarball_files = _npm_tarball_files
 plugin = _plugin

@@ -6,7 +6,7 @@ use rolldown_npm::registry::Registry;
 use rolldown_npm::{digest, lockfile, store};
 use std::env;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Manages npm packages as build targets.
@@ -78,9 +78,8 @@ fn run(command: Command) -> Result<()> {
                 Registry::Directory(directory) => local_url(&dir, &directory.join(tarball)),
             };
             add(&mut packages, &registry, &requests, &locate)?;
-            // Compute SHA-256 and byte size for remote HTTP tarballs; local `file:` URLs are skipped.
-            digest::populate(&mut packages, None, &digest::download)?;
-            store::write(&dir, &store_label(&dir)?, &packages)
+            digest::populate(&mut packages, None, &|url| digest::fetch(&dir, url))?;
+            store::write(&dir, &store::label(&env::current_dir()?, &dir)?, &packages)
         }
         Command::Sync { lockfile, store: StoreArgs { dir } } => {
             let existing = digest::read_existing(&dir.join(store::INDEX));
@@ -91,14 +90,18 @@ fn run(command: Command) -> Result<()> {
                     package.url = local_url(&dir, &base.join(file))?;
                 }
             }
-            digest::populate(&mut packages, existing.as_ref(), &digest::download)?;
-            store::write(&dir, &store_label(&dir)?, &packages)
+            digest::populate(&mut packages, existing.as_ref(), &|url| digest::fetch(&dir, url))?;
+            store::write(&dir, &store::label(&env::current_dir()?, &dir)?, &packages)
         }
         Command::Lock { lockfile, out, check } => {
             let mut packages = lockfile::read(&lockfile)?;
+            let directory = |file: &Path| file.parent().unwrap_or(Path::new("")).to_path_buf();
+            let base = directory(&out);
+            lockfile::rebase_files(&mut packages, &directory(&lockfile), &base)?;
             if !check {
                 let existing = digest::read_existing(&out);
-                digest::populate(&mut packages, existing.as_ref(), &digest::download)?;
+                let fetch = |url: &str| digest::fetch(&base, url);
+                digest::populate(&mut packages, existing.as_ref(), &fetch)?;
                 return fs::write(&out, packages.to_json()?)
                     .with_context(|| format!("writing {}", out.display()));
             }
@@ -114,16 +117,6 @@ fn run(command: Command) -> Result<()> {
             Ok(())
         }
     }
-}
-
-/// The store's label, found by looking for the root of the enclosing workspace.
-fn store_label(directory: &Path) -> Result<String> {
-    let directory = env::current_dir()?.join(directory);
-    let root = directory.ancestors().skip(1).find(|path| path.join(".buckconfig").exists());
-    let root = root.context("no .buckconfig above the store")?;
-    let parts = directory.strip_prefix(root)?.components();
-    let parts = parts.filter(|part| *part != Component::CurDir);
-    Ok(format!("//{}", parts.collect::<PathBuf>().display()))
 }
 
 /// A `file:` URL for a tarball kept inside the store.

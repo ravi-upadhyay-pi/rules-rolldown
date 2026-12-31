@@ -6,3 +6,4 @@ pub mod lockfile;
 pub mod packages;
 pub mod registry;
 pub mod store;
+pub mod tarball;

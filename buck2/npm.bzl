@@ -2,7 +2,6 @@
 
 load("//buck2:library.bzl", "library_info")
 load("//buck2:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "label_id")
-load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load("//starlark:core.bzl", "npm_spec", _dep_ids = "dep_ids")
 load("//starlark:npm.bzl", "npm_transitive")
 
@@ -36,64 +35,12 @@ _npm_directory = rule(
 )
 
 def _npm_package_impl(ctx):
-    """Unpacks one npm tarball into a directory artifact and returns `NpmPackageInfo`."""
-    tarball = ctx.attrs.tarball
-    if not tarball:
-        if ctx.attrs.sha256:
-            # Native `download_file` declares the content digest upfront so Buck2 can satisfy
-            # the tarball (and downstream `npm_unpack` actions) directly from an REAPI cache
-            # on a fresh runner without executing a local download. Content-based paths require
-            # both `sha256` and `size_bytes` so Buck2 knows the full CAS digest ahead of time.
-            tarball = ctx.actions.download_file(
-                "package.tgz",
-                ctx.attrs.url,
-                sha256 = ctx.attrs.sha256,
-                size_bytes = ctx.attrs.size_bytes,
-                has_content_based_path = ctx.attrs.size_bytes != None,
-            )
-        else:
-            # Backwards-compatible fallback when a target only records a sha512 `integrity` hash.
-            tarball = ctx.actions.declare_output("package.tgz")
-            ctx.actions.run(
-                cmd_args(
-                    "curl",
-                    "-fsSL",
-                    "--proto",
-                    "=http,https",
-                    "--proto-redir",
-                    "=http,https",
-                    "--connect-timeout",
-                    "30",
-                    "--max-time",
-                    "300",
-                    "-o",
-                    tarball.as_output(),
-                    "--",
-                    ctx.attrs.url,
-                ),
-                category = "npm_download",
-                local_only = True,
-            )
-    package = ctx.actions.declare_output("package", dir = True)
-    ctx.actions.run(
-        cmd_args(
-            ctx.attrs._toolchain[RolldownToolchainInfo].runner,
-            ["npm-unpack", "--integrity", ctx.attrs.integrity, "--tarball"],
-            tarball,
-            "--out",
-            package.as_output(),
-        ),
-        category = "npm_unpack",
-    )
+    """Describes an unpacked package to the runner, without running any action."""
     id = label_id(ctx.label)
-    cell = id.split("//")[0]
-    dep_ids = {
-        name: cell + dep if dep.startswith("//") else dep
-        for name, dep in ctx.attrs.dep_ids.items()
-    }
-    spec = npm_spec(id, ctx.attrs.package_name, package, dep_ids)
+    dep_ids = {name: dep_id(id, dep) for name, dep in ctx.attrs.dep_ids.items()}
+    spec = npm_spec(id, ctx.attrs.package_name, ctx.attrs.src, dep_ids)
     return [
-        DefaultInfo(default_output = package),
+        DefaultInfo(default_output = ctx.attrs.src),
         NpmPackageInfo(
             id = id,
             name = ctx.attrs.package_name,
@@ -102,17 +49,12 @@ def _npm_package_impl(ctx):
     ]
 
 _npm_package = rule(
-    doc = "Downloads (when remote) and unpacks a single npm package without its dependencies.",
+    doc = "A single unpacked npm package without its dependencies.",
     impl = _npm_package_impl,
     attrs = {
         "package_name": attrs.string(),
-        "url": attrs.string(default = ""),
-        "tarball": attrs.option(attrs.source(), default = None),
-        "integrity": attrs.string(),
-        "sha256": attrs.string(default = ""),
-        "size_bytes": attrs.option(attrs.int(), default = None),
+        "src": attrs.source(allow_directory = True),
         "dep_ids": attrs.dict(attrs.string(), attrs.string()),
-        "_toolchain": rolldown_toolchain_dep(),
     },
 )
 
@@ -124,7 +66,7 @@ def _npm_package_set_impl(ctx):
         ctx.attrs.packages[0][DefaultInfo],
         RolldownInfo(
             id = root.id,
-            name = root.name,
+            name = ctx.attrs.import_name or root.name,
             surface = npm_spec(id = root.id, name = root.name, directory = "", deps = {}),
             libraries = libraries,
             typed_libraries = libraries,
@@ -132,43 +74,66 @@ def _npm_package_set_impl(ctx):
     ]
 
 _npm_package_set = rule(
+    doc = "The first of `packages`, together with everything it depends on.",
     impl = _npm_package_set_impl,
-    attrs = {"packages": attrs.list(attrs.dep(providers = [NpmPackageInfo]))},
+    attrs = {
+        "import_name": attrs.string(default = ""),
+        "packages": attrs.list(attrs.dep(providers = [NpmPackageInfo])),
+    },
 )
+
+def dep_id(owner, label):
+    """The id of the target `label`, written in the cell of the target with the id `owner`."""
+    return owner.split("//")[0] + label if label.startswith("//") else label.removeprefix("@")
+
+def validate_npm_lib(src, deps, transitive, attributes):
+    """Returns an error string if the arguments of `rolldown_npm_lib` do not fit together."""
+    local = [name for name in ["package_json", "srcs", "exports"] if name in attributes]
+    if src and local:
+        return "`src` cannot be combined with `%s`" % "`, `".join(local)
+    if src and deps and not isinstance(deps, dict):
+        return "with `src`, `deps` must be a dict from import name to target"
+    if not src and "package_json" not in attributes:
+        return "set either `src`, or `package_json` and `srcs`"
+    if not src and (isinstance(deps, dict) or transitive):
+        return "with `package_json`, `deps` must be a list, and `transitive` is not used"
+    return None
 
 def rolldown_npm_lib(
         name,
-        tarball = None,
-        url = "",
-        integrity = None,
-        sha256 = None,
-        size_bytes = None,
+        src = None,
         transitive = [],
         deps = [],
         visibility = [],
         **kwargs):
-    """Declares an npm package from a local directory, checked-in tarball, or remote URL.
+    """Declares an npm package.
 
-    When `url` and `sha256` (optionally with `size_bytes`) are set, Buck2 fetches the archive via
-    native `ctx.actions.download_file` so remote caches can skip re-downloading it.
+    Args:
+      name: Target name.
+      src: Target of the unpacked package, such as an `http_archive`. Without it, `package_json` and
+        `srcs` name the files of a package that is checked in.
+      transitive: Indirect dependencies, needed only with `src`.
+      deps: Dependencies and peer dependencies; with `src`, a dict from import name to target.
+      visibility: Visibility of the package.
+      **kwargs: `package_name` (import name; defaults to the target name), and without `src` also
+        `exports` (subpath to file, for entries whose `package.json` target is not checked in).
     """
-    if not (tarball or url):
+    error = validate_npm_lib(src, deps, transitive, kwargs)
+    if error:
+        fail("%s: %s" % (name, error))
+    if not src:
         _npm_directory(name = name, deps = deps, visibility = visibility, **kwargs)
         return
-    dep_labels = {import_name: _package_label(dep) for import_name, dep in dict(deps).items()}
+    dep_labels = {import_name: package_label(dep) for import_name, dep in dict(deps).items()}
     _npm_package(
         name = name + _PACKAGE,
         package_name = kwargs.pop("package_name", name),
-        tarball = tarball,
-        url = url,
-        integrity = integrity,
-        sha256 = sha256 or "",
-        size_bytes = size_bytes,
+        src = src,
         dep_ids = dep_labels,
         visibility = visibility,
     )
-    packages = [_package_label(":" + name)] + dep_labels.values()
-    packages += [_package_label(dep) for dep in transitive]
+    packages = [package_label(":" + name)] + dep_labels.values()
+    packages += [package_label(dep) for dep in transitive]
     _npm_package_set(
         name = name,
         packages = {label: None for label in packages}.keys(),
@@ -179,32 +144,11 @@ def rolldown_npm_lib(
 # Suffix of the target that holds a package's files without its dependencies.
 _PACKAGE = "_package"
 
-def _package_label(target):
-    """The files target behind a `//package:name` or `:name` label."""
-    package = target.split(":")[0]
-    return (target if package else "//" + package_name() + target) + _PACKAGE
-
-def _npm_alias_impl(ctx):
-    info = ctx.attrs.package[RolldownInfo]
-    return [
-        ctx.attrs.package[DefaultInfo],
-        RolldownInfo(
-            id = info.id,
-            name = ctx.attrs.import_name,
-            surface = info.surface,
-            libraries = info.libraries,
-            typed_libraries = info.typed_libraries,
-        ),
-    ]
-
-npm_alias = rule(
-    doc = "The default version of a package, under the name that code imports.",
-    impl = _npm_alias_impl,
-    attrs = {
-        "import_name": attrs.string(),
-        "package": attrs.dep(providers = [RolldownInfo]),
-    },
-)
+def package_label(target):
+    """The files target behind a `//package:name`, `//package`, or `:name` label."""
+    if ":" not in target:
+        target += ":" + target.rsplit("/", 1)[-1]
+    return (target if "//" in target.split(":", 1)[0] else "//" + package_name() + target) + _PACKAGE
 
 def _tarball_file_impl(ctx):
     return [DefaultInfo(default_output = ctx.attrs.src)]
@@ -224,18 +168,56 @@ def npm_packages(lock):
     """
     packages = lock["packages"]
     for key, package in packages.items():
-        url = package["url"]
-        is_file = url.startswith("file:")
-        rolldown_npm_lib(
-            name = key,
+        archive = key + ".tgz"
+        missing = [name for name in ["sha256", "size_bytes", "strip_prefix"] if package.get(name) == None]
+        if missing:
+            fail("%s has no `%s`; run `rolldown-npm lock` again" % (key, "`, `".join(missing)))
+        # Empty when the package is not in a directory.
+        strip_prefix = package["strip_prefix"] or None
+        if package["url"].startswith("file:"):
+            native.extract_archive(
+                name = archive,
+                src = package["url"].removeprefix("file:"),
+                strip_prefix = strip_prefix,
+                type = "tar.gz",
+            )
+        else:
+            native.http_archive(
+                name = archive,
+                has_content_based_path = True,
+                sha256 = package["sha256"],
+                size_bytes = package["size_bytes"],
+                strip_prefix = strip_prefix,
+                type = "tar.gz",
+                urls = [package["url"]],
+            )
+        _npm_package(
+            name = key + _PACKAGE,
             package_name = package["name"],
-            url = "" if is_file else url,
-            tarball = url.removeprefix("file:") if is_file else None,
-            integrity = package["integrity"],
-            sha256 = "" if is_file else (package.get("sha256") or ""),
-            size_bytes = None if is_file else package.get("size_bytes"),
-            deps = {name: ":" + dep for name, dep in package["deps"].items()},
-            transitive = [":" + dep for dep in npm_transitive(packages, key)],
+            src = ":" + archive,
+            dep_ids = {name: package_label(":" + dep) for name, dep in package["deps"].items()},
         )
     for name, key in lock["direct"].items():
-        npm_alias(name = name, import_name = name, package = ":" + key, visibility = ["PUBLIC"])
+        _npm_package_set(
+            name = name,
+            import_name = name,
+            packages = [package_label(":" + dep) for dep in npm_transitive(packages, key)],
+            visibility = ["PUBLIC"],
+        )
+
+def _npm_lock_test_impl(ctx):
+    command = cmd_args(
+        ctx.attrs._npm[RunInfo],
+        ["lock", ctx.attrs.lockfile, "--out", ctx.attrs.generated, "--check"],
+    )
+    return [DefaultInfo(), ExternalRunnerTestInfo(type = "custom", command = [command])]
+
+npm_lock_test = rule(
+    doc = "Fails when `generated` is not what `rolldown-npm lock` makes from `lockfile`.",
+    impl = _npm_lock_test_impl,
+    attrs = {
+        "lockfile": attrs.source(),
+        "generated": attrs.source(),
+        "_npm": attrs.exec_dep(default = "//npm:rolldown-npm", providers = [RunInfo]),
+    },
+)

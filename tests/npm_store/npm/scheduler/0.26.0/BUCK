@@ -2,10 +2,17 @@
 
 load("@rules_rolldown//:defs.bzl", "rolldown_npm_lib")
 
+extract_archive(
+    name = "scheduler-0.26.0.tgz",
+    src = "//tests/npm_store/npm:registry/scheduler-0.26.0.tgz",
+    strip_prefix = "package",
+    type = "tar.gz",
+    visibility = [],
+)
+
 rolldown_npm_lib(
-    name = "0.26.0",
-    integrity = "sha512-eEeQhK47HgDTzOuaXr+QFeukRxAI1JIP5LrWVtWxzgrQKdW8CXHChRVkZ7cPkNRckxCEjjTGa6XXRWsZic5eZQ==",
+    name = "scheduler",
     package_name = "scheduler",
-    tarball = "//tests/npm_store/npm:registry/scheduler-0.26.0.tgz",
+    src = ":scheduler-0.26.0.tgz",
     visibility = ["//tests/npm_store/npm/..."],
 )

@@ -8,7 +8,6 @@ pub mod link;
 pub mod npm;
 mod plugins;
 mod serve;
-pub mod tarball;
 pub mod test_runner;
 
 pub use library_graph::{manifest, resolve};
@@ -66,15 +65,6 @@ enum Command {
     },
     /// Runs linked test entries.
     Test(TestArgs),
-    /// Verifies and unpacks an npm tarball.
-    NpmUnpack {
-        #[arg(long)]
-        tarball: PathBuf,
-        #[arg(long)]
-        integrity: String,
-        #[arg(long)]
-        out: PathBuf,
-    },
 }
 
 /// Runs the command line with the plugins added by `register`.
@@ -111,8 +101,5 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
         }
         Command::Dev { spec, host, port } => dev::dev(&root, &spec, registry, &host, port),
         Command::Test(args) => test_runner::test(&args),
-        Command::NpmUnpack { tarball, integrity, out } => {
-            tarball::unpack(&tarball, &integrity, &out)
-        }
     }
 }

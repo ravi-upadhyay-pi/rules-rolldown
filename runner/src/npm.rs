@@ -6,6 +6,7 @@ use oxc_resolver::{ResolveError, ResolveOptions, Resolver};
 use rolldown_common::PackageJson;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// A module inside an npm package.
 #[derive(Debug)]
@@ -29,10 +30,39 @@ pub enum NpmTarget {
 pub struct NpmResolver {
     import: Resolver,
     require: Resolver,
+    root: PathBuf,
+    /// `package.json` files are read on first use, as most packages may never be imported.
+    packages: Vec<(NpmPackage, OnceLock<Manifest>)>,
+}
+
+/// What every import of a package needs from its `package.json`.
+#[derive(Debug)]
+struct Manifest {
+    /// The name it exports itself under, if it has both a name and `exports`.
+    self_reference: Option<String>,
+    peers: Vec<String>,
+}
+
+impl Manifest {
+    fn read(directory: &Path) -> Result<Manifest> {
+        let manifest: Value = read_json(&directory.join("package.json"))?;
+        let name = manifest["name"].as_str().filter(|name| !name.is_empty());
+        let peers = manifest["peerDependencies"].as_object();
+        Ok(Manifest {
+            self_reference: name.filter(|_| !manifest["exports"].is_null()).map(str::to_string),
+            peers: peers.into_iter().flat_map(|peers| peers.keys().cloned()).collect(),
+        })
+    }
 }
 
 impl NpmResolver {
-    pub fn new(platform: Platform, mode: Mode) -> NpmResolver {
+    /// Other methods take positions in `packages`, whose directories are relative to `root`.
+    pub fn new(
+        root: &Path,
+        packages: &[NpmPackage],
+        platform: Platform,
+        mode: Mode,
+    ) -> NpmResolver {
         let strings =
             |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
         let (condition, main_fields, alias_fields) = match platform {
@@ -54,7 +84,21 @@ impl NpmResolver {
                 ..ResolveOptions::default()
             })
         };
-        NpmResolver { import: resolver("import"), require: resolver("require") }
+        NpmResolver {
+            import: resolver("import"),
+            require: resolver("require"),
+            root: root.to_path_buf(),
+            packages: packages.iter().map(|package| (package.clone(), OnceLock::new())).collect(),
+        }
+    }
+
+    fn manifest(&self, package: usize) -> Result<&Manifest> {
+        let (package, manifest) = &self.packages[package];
+        if let Some(manifest) = manifest.get() {
+            return Ok(manifest);
+        }
+        let read = Manifest::read(&self.root.join(&package.directory))?;
+        Ok(manifest.get_or_init(|| read))
     }
 
     /// Resolves a relative, `#imports`, `browser`-mapped, or self-referencing specifier.
@@ -90,29 +134,23 @@ impl NpmResolver {
     /// `exports`, then its `browser`/`module`/`main`.
     pub fn resolve_package(
         &self,
-        root: &Path,
-        package: &NpmPackage,
+        package: usize,
         subpath: &str,
         is_require: bool,
     ) -> Result<Option<NpmTarget>> {
-        let directory = root.join(&package.directory);
-        if let Some(file) = package.exports.get(subpath) {
-            return self.resolve_from(&directory, &format!("./{file}"), is_require);
-        }
-        let manifest: Value = read_json(&directory.join("package.json"))?;
-        match (&manifest["exports"], manifest["name"].as_str()) {
-            (Value::Null, _) | (_, None) => self.resolve_from(&directory, subpath, is_require),
-            (_, Some(name)) => {
-                let specifier = format!("{name}{}", &subpath[1..]);
-                self.resolve_from(&directory, &specifier, is_require)
-            }
-        }
+        let NpmPackage { directory, exports, .. } = &self.packages[package].0;
+        let specifier = match exports.get(subpath) {
+            Some(file) => format!("./{file}"),
+            None => match &self.manifest(package)?.self_reference {
+                Some(name) => format!("{name}{}", &subpath[1..]),
+                None => subpath.to_string(),
+            },
+        };
+        self.resolve_from(&self.root.join(directory), &specifier, is_require)
     }
 
     /// Names of the packages that `package` expects its user to provide.
-    pub fn peers(root: &Path, package: &NpmPackage) -> Result<Vec<String>> {
-        let manifest: Value = read_json(&root.join(&package.directory).join("package.json"))?;
-        let peers = manifest["peerDependencies"].as_object();
-        Ok(peers.into_iter().flat_map(|peers| peers.keys().cloned()).collect())
+    pub fn peers(&self, package: usize) -> Result<&[String]> {
+        Ok(&self.manifest(package)?.peers)
     }
 }

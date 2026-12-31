@@ -1,20 +1,24 @@
-//! Computes and caches tarball SHA-256 hashes and byte sizes for Buck2's `download_file`.
+//! Computes and caches what the build rules need to download and unpack tarballs.
 
 use crate::packages::{Package, Packages};
+use crate::tarball::{is_valid_strip_prefix, package_root};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_STANDARD_NO_PAD};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-/// Content digest that Buck2 needs to look up or verify a remote tarball natively.
+/// What the build rules need to know about a tarball.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TarballDigest {
     pub sha256: String,
     pub size_bytes: u64,
+    /// Directory that holds the package, or empty if it has none.
+    pub strip_prefix: String,
 }
 
 /// Reads an existing packages JSON file as a digest cache, ignoring missing or corrupt files so
@@ -23,8 +27,8 @@ pub fn read_existing(path: &Path) -> Option<Packages> {
     Packages::read(path).ok()
 }
 
-/// Fills missing or invalid `sha256` and `size_bytes` on HTTP packages by reusing matching entries
-/// from `existing` first, then fetching any remaining tarballs once per `(url, integrity)`.
+/// Records the digest of every package that lacks a valid one, reusing matching entries from
+/// `existing` first, then fetching any remaining tarballs once per `(url, integrity)`.
 pub fn populate(
     packages: &mut Packages,
     existing: Option<&Packages>,
@@ -33,85 +37,84 @@ pub fn populate(
     if let Some(existing) = existing {
         reuse(packages, existing);
     }
-    let mut memo: HashMap<(String, String), TarballDigest> = packages
-        .packages
-        .values()
-        .filter(|package| is_http(&package.url) && has_valid_digest(package))
-        .map(|package| {
-            (
-                (package.url.clone(), package.integrity.clone()),
-                TarballDigest {
-                    sha256: package.sha256.clone().unwrap(),
-                    size_bytes: package.size_bytes.unwrap(),
-                },
-            )
-        })
-        .collect();
+    let mut known = recorded_digests(packages);
     for (key, package) in &mut packages.packages {
-        if !is_http(&package.url) || has_valid_digest(package) {
+        if recorded_digest(package).is_some() {
             continue;
         }
-        let cache_key = (package.url.clone(), package.integrity.clone());
-        let digest = match memo.get(&cache_key) {
-            Some(digest) => digest.clone(),
-            None => {
-                let bytes = fetch(&package.url).with_context(|| format!("downloading {key}"))?;
-                let digest = compute(&bytes, &package.integrity)
-                    .with_context(|| format!("verifying {key} ({})", package.url))?;
-                memo.insert(cache_key, digest.clone());
-                digest
-            }
-        };
-        package.sha256 = Some(digest.sha256);
-        package.size_bytes = Some(digest.size_bytes);
+        let source = source(package);
+        if !known.contains_key(&source) {
+            let bytes = fetch(&package.url).with_context(|| format!("downloading {key}"))?;
+            let digest = compute(&bytes, &package.integrity)
+                .with_context(|| format!("verifying {key} ({})", package.url))?;
+            known.insert(source.clone(), digest);
+        }
+        record(package, &known[&source]);
     }
     Ok(())
 }
 
-/// Carries over valid `(sha256, size_bytes)` pairs from `existing` onto HTTP `packages` whenever
-/// a package's `(url, integrity)` is unchanged, avoiding redundant downloads and keeping `--check`
-/// offline.
+/// Carries over valid digests from `existing` onto `packages` whenever a package's
+/// `(url, integrity)` is unchanged, avoiding redundant downloads and keeping `--check` offline.
 pub fn reuse(packages: &mut Packages, existing: &Packages) {
-    let cached: HashMap<(&str, &str), (&str, u64)> = existing
-        .packages
-        .values()
-        .filter(|package| is_http(&package.url) && has_valid_digest(package))
-        .map(|package| {
-            let sha256 = package.sha256.as_deref().unwrap();
-            let size_bytes = package.size_bytes.unwrap();
-            ((package.url.as_str(), package.integrity.as_str()), (sha256, size_bytes))
-        })
-        .collect();
+    let known = recorded_digests(existing);
     for package in packages.packages.values_mut() {
-        if !is_http(&package.url) || has_valid_digest(package) {
-            continue;
-        }
-        if let Some(&(sha256, size_bytes)) =
-            cached.get(&(package.url.as_str(), package.integrity.as_str()))
+        if recorded_digest(package).is_none()
+            && let Some(digest) = known.get(&source(package))
         {
-            package.sha256 = Some(sha256.to_string());
-            package.size_bytes = Some(size_bytes);
+            record(package, digest);
         }
     }
 }
 
-/// Validates serialized lockfile `current` against `packages` offline by reusing valid HTTP
-/// digests from `current` and requiring every HTTP package to carry a valid digest.
+/// Valid digests in `packages` by [`source`].
+fn recorded_digests(packages: &Packages) -> HashMap<(String, String), TarballDigest> {
+    let packages = packages.packages.values();
+    packages.filter_map(|package| Some((source(package), recorded_digest(package)?))).collect()
+}
+
+/// The digest of `package`, unless some of it is missing or malformed.
+pub fn recorded_digest(package: &Package) -> Option<TarballDigest> {
+    Some(TarballDigest {
+        sha256: package.sha256.clone().filter(|hash| is_hex_sha256(hash))?,
+        size_bytes: package.size_bytes?,
+        strip_prefix: package
+            .strip_prefix
+            .clone()
+            .filter(|prefix| is_valid_strip_prefix(prefix))?,
+    })
+}
+
+fn record(package: &mut Package, digest: &TarballDigest) {
+    let TarballDigest { sha256, size_bytes, strip_prefix } = digest.clone();
+    package.sha256 = Some(sha256);
+    package.size_bytes = Some(size_bytes);
+    package.strip_prefix = Some(strip_prefix);
+}
+
+/// What identifies the content of a package's tarball.
+fn source(package: &Package) -> (String, String) {
+    (package.url.clone(), package.integrity.clone())
+}
+
+/// Validates serialized lockfile `current` against `packages` offline by reusing valid
+/// digests from `current` and requiring every package to carry a valid digest.
 pub fn check_lock(packages: &mut Packages, current: &str) -> Result<bool> {
     if let Ok(existing) = serde_json::from_str::<Packages>(current) {
         reuse(packages, &existing);
     }
-    let complete = packages
-        .packages
-        .values()
-        .all(|package| !is_http(&package.url) || has_valid_digest(package));
+    let complete = packages.packages.values().all(|package| recorded_digest(package).is_some());
     Ok(complete && current == packages.to_json()?)
 }
 
-/// Verifies `bytes` against its SRI `integrity` string and returns its hex SHA-256 and byte length.
+/// Verifies `bytes` against its SRI `integrity` string and describes it.
 pub fn compute(bytes: &[u8], integrity: &str) -> Result<TarballDigest> {
     verify_integrity(bytes, integrity)?;
-    Ok(TarballDigest { sha256: hex_lower(&Sha256::digest(bytes)), size_bytes: bytes.len() as u64 })
+    Ok(TarballDigest {
+        sha256: hex_lower(&Sha256::digest(bytes)),
+        size_bytes: bytes.len() as u64,
+        strip_prefix: package_root(bytes)?,
+    })
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -122,8 +125,17 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Downloads a tarball with `curl`, which already honors the machine's proxy and certificate setup.
-pub fn download(url: &str) -> Result<Vec<u8>> {
+/// Reads the tarball at `url`, whose `file:` paths are relative to `directory`.
+pub fn fetch(directory: &Path, url: &str) -> Result<Vec<u8>> {
+    let Some(file) = url.strip_prefix("file:") else {
+        return download(url);
+    };
+    let path = directory.join(file);
+    fs::read(&path).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Uses `curl`, which already honors the machine's proxy and certificate setup.
+fn download(url: &str) -> Result<Vec<u8>> {
     let output = Command::new("curl")
         .args([
             "-fsSL",
@@ -151,20 +163,9 @@ pub fn download(url: &str) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-/// Whether `url` uses an HTTP or HTTPS scheme (case-insensitive).
-pub fn is_http(url: &str) -> bool {
-    url.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
-        || url.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-}
-
 /// Whether `hash` is a 64-character lowercase hexadecimal SHA-256 digest.
-pub fn is_hex_sha256(hash: &str) -> bool {
+fn is_hex_sha256(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Whether `package` carries both a valid lowercase hex SHA-256 and a recorded byte length.
-pub fn has_valid_digest(package: &Package) -> bool {
-    package.sha256.as_deref().is_some_and(is_hex_sha256) && package.size_bytes.is_some()
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]

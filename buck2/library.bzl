@@ -109,7 +109,7 @@ def _rolldown_lib_impl(ctx):
 def _check(ctx, spec):
     """Checks imports against the deps' names and exports; their files are not inputs."""
     check = check_spec(spec, [dep[RolldownInfo].surface for dep in ctx.attrs.deps])
-    result = ctx.actions.declare_output("checked.json")
+    result = ctx.actions.declare_output("checked.json", has_content_based_path = True)
     ctx.actions.run(
         cmd_args(
             ctx.attrs._toolchain[RolldownToolchainInfo].runner,
@@ -130,7 +130,7 @@ def _typecheck(ctx, info):
         libraries = [library.spec for library in info.typed_libraries.traverse()],
         options = json.decode(ctx.attrs.typecheck),
     )
-    result = ctx.actions.declare_output("typechecked.json")
+    result = ctx.actions.declare_output("typechecked.json", has_content_based_path = True)
     ctx.actions.run(
         cmd_args(
             ctx.attrs._toolchain[RolldownToolchainInfo].typechecker,
@@ -150,7 +150,7 @@ def _compile(ctx, spec):
     spec_file = ctx.actions.write_json("compile.json", compile_spec(spec), with_inputs = True)
     compiled = {}
     for mode in MODES:
-        out = ctx.actions.declare_output(mode, dir = True)
+        out = ctx.actions.declare_output(mode, dir = True, has_content_based_path = True)
         ctx.actions.run(
             cmd_args(
                 ctx.attrs._toolchain[RolldownToolchainInfo].runner,

@@ -40,9 +40,9 @@ rolldown_test(
     srcs = ["app.test.tsx"],
     env = "node",
     deps = [
-        "//tests/npm_store/npm/ms:ms",
-        "//tests/npm_store/npm/react:react",
-        "//tests/npm_store/npm/react-dom:react-dom",
-        "//tests/npm_store/npm/scopes/demo/clock:clock",
+        "//tests/npm_store/npm/ms/3.0.0:ms",
+        "//tests/npm_store/npm/react/19.1.0:react",
+        "//tests/npm_store/npm/react-dom/19.1.0:react-dom",
+        "//tests/npm_store/npm/scopes/demo/clock/1.2.0:clock",
     ],
 )
