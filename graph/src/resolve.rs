@@ -1,6 +1,6 @@
 //! Resolves imports between libraries and npm packages, using only declared metadata.
 
-use crate::manifest::{Library, NpmPackage};
+use crate::manifest::{Library, NpmPackage, virtual_patterns_error};
 use anyhow::{Result, bail, ensure};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -61,6 +61,9 @@ impl Graph {
         }
         let mut owners: HashMap<String, usize> = HashMap::new();
         for (index, library) in libraries.iter().enumerate() {
+            if let Some(error) = virtual_patterns_error("bundle_imports", &library.bundle_imports) {
+                bail!("{}: {error}", library.id);
+            }
             for path in library.srcs.keys() {
                 if let Some(other) = owners.insert(path.clone(), index) {
                     let other = &libraries[other].id;
@@ -232,7 +235,7 @@ pub fn is_relative(specifier: &str) -> bool {
 }
 
 /// `@app/ui/badge` becomes `("@app/ui", "./badge")`.
-fn split_specifier(specifier: &str) -> (&str, String) {
+pub fn split_specifier(specifier: &str) -> (&str, String) {
     let separators = if specifier.starts_with('@') { 1 } else { 0 };
     let end =
         specifier.match_indices('/').nth(separators).map_or(specifier.len(), |(index, _)| index);
@@ -345,6 +348,27 @@ mod tests {
         // Assert: only the exact `<cell>/` prefix is removed.
         let expected: Vec<_> = cases.iter().map(|(_, _, expected)| *expected).collect();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn graph_new_rejects_unrestricted_and_path_bundle_imports() {
+        // Arrange: invalid `bundle_imports` declarations covering wildcards and filesystem paths.
+        let cases = ["", "*", "a*b", "/*", "/abs/file", "./rel", "../rel", ".*", "..*", "a/../b"];
+
+        // Act: construct a graph for each declaration.
+        let errors: Vec<_> = cases
+            .iter()
+            .map(|pattern| {
+                let mut lib = library("app//a:a", &["app/a/a.ts"], &[]);
+                lib.bundle_imports = vec![(*pattern).into()];
+                Graph::new(vec![lib], vec![], &[]).unwrap_err().to_string()
+            })
+            .collect();
+
+        // Assert: every unsafe pattern is rejected with `bundle_imports` named.
+        for error in errors {
+            assert!(error.contains("`bundle_imports`"), "{error}");
+        }
     }
 
     #[test]

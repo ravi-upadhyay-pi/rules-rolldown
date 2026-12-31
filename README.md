@@ -2,7 +2,7 @@
 
 Buck2 rules that bundle TypeScript, JavaScript, CSS, and npm packages with
 [Rolldown](https://rolldown.rs) and [Oxc](https://oxc.rs). There is no `node_modules` directory, and
-nothing in the build runs Node.
+nothing in the build runs Node unless a plugin of yours does.
 
 ```starlark
 load("@rules_rolldown//:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_test")
@@ -64,15 +64,18 @@ To check a program yourself, link it from sources with `-c rolldown.force_raw=tr
 | `rolldown_dev` | Serves a bundle from sources and reloads the page after edits. |
 | `rolldown_test` | Runs `*.test.*` files. A test fails by throwing. |
 | `rolldown_npm_lib` | One npm package. |
-| `rolldown_cli` | A runner that includes your own Rust plugins. |
-| `rolldown_toolchain` | Declares the runner, type checker, Node.js runtime, and defaults used by the rules across a workspace. |
+| `rolldown_plugin` | A Rust plugin that libraries and bundles attach. |
+| `html_plugin`, `banner_plugin` | The built-in plugins. |
+| `rolldown_runner` | A runner that includes your own plugins. |
+| `rolldown_toolchain` | Declares the plugins, type checker, Node.js runtime, and defaults used by the rules across a workspace. |
 | `tsconfig` | TypeScript compiler options shared by libraries and tests. |
 
 ### Libraries
 
 Every build checks each library's imports. An import must come from `srcs` or `deps`, a dependency
-must be used (or listed in `keep_deps`), and code for browsers may not import Node modules. The
-check reads only the library's own files.
+must be used (or listed in `keep_deps`), and code for browsers may not import Node modules. Imports
+that only name types must come from `deps` or `types`, even with `typecheck = False`. The check reads
+only the library's own files, after its plugins changed them.
 
 Without `exports`, dependents may import any file by relative path. With `exports`, only the listed
 files are public. `module_name` gives the library an import name, such as `@app/ui/badge`.
@@ -147,7 +150,7 @@ rolldown_lib(
   set `lib` in its `tsconfig`.
 - `typecheck = False` turns checking off for one target. `default_typecheck` and `default_tsconfig` on
   the `rolldown_toolchain` set the defaults of a workspace.
-- Declare virtual modules, and other imports that plugins provide, in a `.d.ts` file in `srcs`.
+- Declare virtual modules, and other things that plugins provide, in the `typings` of the plugin.
 
 The check is a separate action. It reads the sources of dependencies, so it runs again when they
 change, but compiling and bundling stay cached as before.
@@ -159,7 +162,7 @@ unchanged and serves them from `rolldown_dev`. A directory is copied with everyt
 `static_files = {".": "public"}` puts its contents at the top of the output. An `index.html` there is
 the page itself. It loads entries by name, so give the bundle and dev targets the same one with
 `entries = {"app": ":main"}`.
-`plugin("html")` writes a page of its own, so use one or the other.
+`html_plugin` writes a page of its own, so use one or the other.
 
 The dev server picks up edits to sources and checked-in static files by itself. After changing what a
 generated file is made from, such as a game compiled to WebAssembly, build the dev target again; the
@@ -196,23 +199,85 @@ form, so the test and the code under test always share state.
 
 ### Plugins
 
-Plugins are Rust crates with a `register` function. A
-[complete example](examples/basic_app/messages_plugin/lib.rs) is about a hundred lines. They are written
-against `rules_rolldown//:plugin_sdk`, which `rolldown_cli` links by itself.
+A `rolldown_plugin` is a Rust crate and what it needs from the build. Attach it with `plugins`, and
+add it to the `rolldown_toolchain` that `[rolldown] toolchain` in `.buckconfig` names, which links
+all plugins into one runner:
 
-- A **library plugin** (`rolldown_lib(plugins = [...])`) can provide, load, and transform modules, but
-  only sees files that its library owns. The build fails if its patterns match none of them.
-  `rolldown_test(plugins = [...])` does the same for the test's own files.
-- A **bundle plugin** (`rolldown_bundle(plugins = [...])`, or `bundle_plugins` in `rolldown_test`) can
-  add virtual modules and shape output files. It never loads or transforms library code. A library
-  lists the virtual modules it expects in `bundle_imports`; no other library import reaches a bundle
-  plugin.
-- For tools that need the whole program, such as utility CSS or translations, the library side
-  **collects** data from each module and the bundle side with the same name receives all of it.
+```starlark
+load(
+    "@rules_rolldown//:defs.bzl",
+    "html_plugin",
+    "rolldown_bundle",
+    "rolldown_lib",
+    "rolldown_plugin",
+    "rolldown_toolchain",
+)
 
-Two plugins are built in: `plugin("banner", text = "…")` and `plugin("html", title = "…")`. Add
-others with `rolldown_cli(plugins = ...)`, and point `[rolldown] toolchain` in `.buckconfig` at a
-`rolldown_toolchain` that uses the result.
+rolldown_plugin(
+    name = "messages",
+    srcs = ["messages_plugin.rs"],
+    scope = "both",
+    typings = ["messages.d.ts"],
+    virtual_modules = ["virtual:messages"],
+)
+
+rolldown_toolchain(
+    name = "toolchain",
+    plugins = [":messages", "@solid//:plugin"],
+    visibility = ["PUBLIC"],
+)
+
+rolldown_lib(
+    name = "main",
+    srcs = ["main.ts"],
+    bundle_imports = ["virtual:messages"],
+    plugins = [":messages"],
+)
+
+html_plugin(name = "html", title = "My app")
+
+rolldown_bundle(name = "app", entry = ":main", plugins = [":html", ":messages"])
+```
+
+The crate has a `register` function; a [complete example](examples/basic_app/messages_plugin/lib.rs)
+is about a hundred lines. `rules_rolldown//:plugin_sdk`, `anyhow`, `serde`, and `serde_json` are
+always among its dependencies. `impl` takes an existing `rust_library` instead of `srcs`.
+
+`scope` says what a plugin changes:
+
+- `lib` (the default): the files of a library. It can provide, load, and transform modules, but only
+  sees files that its library owns. The build fails if its patterns match none of them.
+- `bundle`: the output. It can add virtual modules and shape output files, and never loads or
+  transforms the code of libraries and packages.
+- `both`: for tools that need the whole program, such as utility CSS or translations. The library
+  side **collects** data from each module, and the bundle side with the same name receives all of it.
+
+A `rolldown_test` applies each plugin to its own files, to its bundle, or to both, by the same rule.
+
+| Attribute | Purpose |
+|---|---|
+| `virtual_modules` | The modules that the plugin provides, such as `virtual:icons/*`. It is not asked about any others. |
+| `typings` | `.d.ts` files for type checking targets that attach the plugin. Other targets do not see them. |
+| `tsconfig` | Compiler options of libraries and tests that attach the plugin and set none. |
+| `runtime_deps` | npm packages that the plugin's output imports, added to `deps` where it is attached. |
+| `tools` | Programs that the plugin runs, found with `ctx.tool("name")`. `ctx.node()` is the toolchain's Node.js. |
+| `options`, `default_inputs` | Values and files that the plugin receives as its options. |
+| `modes` | `development`, `production`, or both. |
+
+`runtime_deps` takes npm packages, checked in or downloaded, but no `rolldown_lib`: that would need the
+runner that the plugin is part of.
+
+Bundle plugins implement the output hooks of Rolldown. Their banners and footers are added after
+minifying, so comments stay. Two plugins cannot emit or write files with the same name.
+
+A library lists the virtual modules it expects from the bundle in `bundle_imports`; no other import
+of a library, and none of an npm package, reaches a bundle plugin.
+
+Two plugins are built in: `banner_plugin(name = ..., text = "…")` and
+`html_plugin(name = ..., title = "…")`. Targets with no others use a separate stock runner, so
+changing your own plugins does not rebuild them. A bundle also needs your runner if it links
+libraries with your plugins from sources. To use another runner for one target, declare a
+`rolldown_runner(name = ..., plugins = [...])` and set `runner` on that target.
 
 ## npm packages
 

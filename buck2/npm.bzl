@@ -1,7 +1,7 @@
 """Buck2 rules for npm packages, from a lockfile or a checked-out repository."""
 
 load("//buck2:library.bzl", "library_info")
-load("//buck2:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "label_id")
+load("//buck2:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "label_id", "linkable")
 load("//starlark:core.bzl", "npm_spec", _dep_ids = "dep_ids")
 load("//starlark:npm.bzl", "npm_transitive")
 
@@ -45,7 +45,18 @@ def _rolldown_npm_lib_impl(ctx):
         deps = _dep_ids(id, [dep[RolldownInfo] for dep in ctx.attrs.deps]),
         exports = ctx.attrs.exports,
     )
-    return [DefaultInfo(default_output = package), library_info(ctx, spec, ctx.attrs.deps)]
+    return [
+        DefaultInfo(default_output = package),
+        _package_info(ctx, spec),
+        library_info(ctx, spec, ctx.attrs.deps),
+    ]
+
+def _package_info(ctx, spec):
+    return NpmPackageInfo(
+        id = spec["id"],
+        name = spec["name"],
+        library = ctx.actions.tset(LibrarySet, value = linkable(spec)),
+    )
 
 _npm_directory = rule(
     doc = "An npm package from a directory with a `package.json`, such as a vendored repository.",
@@ -66,11 +77,7 @@ def _npm_package_impl(ctx):
     spec = npm_spec(id, ctx.attrs.package_name, ctx.attrs.src, dep_ids)
     return [
         DefaultInfo(default_output = ctx.attrs.src),
-        NpmPackageInfo(
-            id = id,
-            name = ctx.attrs.package_name,
-            library = ctx.actions.tset(LibrarySet, value = struct(spec = spec, compiled = {})),
-        ),
+        _package_info(ctx, spec),
     ]
 
 _npm_package = rule(
@@ -89,6 +96,7 @@ def _npm_package_set_impl(ctx):
     libraries = ctx.actions.tset(LibrarySet, children = [package.library for package in packages])
     return [
         ctx.attrs.packages[0][DefaultInfo],
+        root,
         RolldownInfo(
             id = root.id,
             name = ctx.attrs.import_name or root.name,

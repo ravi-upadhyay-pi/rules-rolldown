@@ -5,15 +5,16 @@
 //! followed, so both forms produce the same modules and upstream files are not needed.
 
 use crate::manifest::{Library, Loader, Mode, extension, is_declaration, read_json, write_file};
-use crate::plugin::{Collected, LibraryPlugin, Module, Registry};
-use crate::plugins::library_plugins;
+use crate::plugin::{Collected, Module, Registry};
+use crate::plugins::{AttachedPlugin, library_plugins};
+use crate::resolve::cell_relative_path;
 use crate::tsconfig::{EmitOptions, Jsx};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use fast_glob::glob_match;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression, ImportDeclaration,
-    ImportExpression, Program,
+    ImportExpression, Program, TSExternalModuleDeclaration, TSImportType,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_codegen::{Codegen, CodegenOptions};
@@ -44,6 +45,31 @@ pub struct Compiled {
 pub struct CompiledModule {
     pub loader: Loader,
     pub content: Content,
+    /// Imports of code that was parsed; see [`CompiledModule::imports`].
+    pub imports: Option<Imports>,
+}
+
+/// Every literal specifier in `import`, `export from`, `import()`, and `require()`.
+#[derive(Clone, Debug, Default)]
+pub struct Imports {
+    /// Specifiers in the source after plugins changed it, including those that only name types.
+    pub declared: BTreeSet<String>,
+    /// Specifiers left in the compiled code.
+    pub runtime: BTreeSet<String>,
+}
+
+impl CompiledModule {
+    /// The imports of a code module called `path`, which is only parsed if compiling did not.
+    pub fn imports(&self, path: &str) -> Result<Imports> {
+        match (&self.imports, &self.content) {
+            (Some(imports), _) => Ok(imports.clone()),
+            (None, Content::Text(code, _)) => {
+                let runtime = parse_imports(path, code)?.specifiers;
+                Ok(Imports { declared: runtime.clone(), runtime })
+            }
+            (None, Content::File(_)) => Ok(Imports::default()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -157,7 +183,7 @@ fn read_compiled(directory: &Path) -> Result<Compiled> {
         } else {
             Content::File(file)
         };
-        compiled.modules.insert(path, CompiledModule { loader, content });
+        compiled.modules.insert(path, CompiledModule { loader, content, imports: None });
     }
     Ok(compiled)
 }
@@ -171,15 +197,19 @@ fn is_text(loader: Loader) -> bool {
     !matches!(loader, Loader::DataUrl | Loader::Url)
 }
 
-type NamedPlugins = [(String, Box<dyn LibraryPlugin>)];
-
 /// Compares patterns with the declared files, so tree-shaking never causes a failure.
-fn check_plugins_match(library: &Library, plugins: &NamedPlugins) -> Result<()> {
-    for (name, plugin) in plugins {
+fn check_plugins_match(library: &Library, plugins: &[AttachedPlugin]) -> Result<()> {
+    for AttachedPlugin { used, plugin, .. } in plugins {
         let patterns = plugin.files();
+        let may_match_nothing = used.may_match_nothing || patterns.is_empty();
         ensure!(
-            patterns.is_empty() || library.srcs.keys().any(|path| matches_any(&patterns, path)),
-            "plugin `{name}` matches none of this library's files (patterns {patterns:?})"
+            may_match_nothing
+                || library
+                    .srcs
+                    .keys()
+                    .any(|path| matches_any(&patterns, cell_relative_path(&library.id, path))),
+            "plugin `{}` matches none of this library's files (patterns {patterns:?})",
+            used.name
         );
     }
     Ok(())
@@ -189,18 +219,26 @@ fn matches_any(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|pattern| glob_match(pattern, path))
 }
 
+fn matching_plugins<'a>(
+    plugins: &'a [AttachedPlugin<'a>],
+    library_id: &str,
+    path: &str,
+) -> Vec<&'a AttachedPlugin<'a>> {
+    let match_path = cell_relative_path(library_id, path);
+    plugins.iter().filter(|attached| matches_any(&attached.plugin.files(), match_path)).collect()
+}
+
 fn compile_file(
     library: &Library,
     mode: Mode,
-    plugins: &NamedPlugins,
+    plugins: &[AttachedPlugin],
     path: &str,
     file: &Path,
     compiled: &mut Compiled,
 ) -> Result<CompiledModule> {
-    let matching: Vec<_> =
-        plugins.iter().filter(|(_, plugin)| matches_any(&plugin.files(), path)).collect();
-    for (_, plugin) in &matching {
-        if let Some(code) = plugin.load(path)? {
+    let matching = matching_plugins(plugins, &library.id, path);
+    for AttachedPlugin { context, plugin, .. } in &matching {
+        if let Some(code) = plugin.load(context, path)? {
             let module = Module { path: path.into(), code };
             return compile_text(library, mode, &matching, module, Loader::Code, compiled);
         }
@@ -208,7 +246,7 @@ fn compile_file(
     let loader = library.loader(path);
     if !is_text(loader) {
         let content = Content::File(file.to_path_buf());
-        return Ok(CompiledModule { loader, content });
+        return Ok(CompiledModule { loader, content, imports: None });
     }
     let code = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let module = Module { path: path.into(), code };
@@ -218,60 +256,75 @@ fn compile_file(
 fn compile_text(
     library: &Library,
     mode: Mode,
-    plugins: &[&(String, Box<dyn LibraryPlugin>)],
+    plugins: &[&AttachedPlugin],
     mut module: Module,
     loader: Loader,
     compiled: &mut Compiled,
 ) -> Result<CompiledModule> {
-    for (name, plugin) in plugins {
-        plugin.transform(&mut module).with_context(|| format!("plugin `{name}`"))?;
+    for AttachedPlugin { used, context, plugin } in plugins {
+        let transformed = plugin.transform(context, &mut module);
+        transformed.with_context(|| format!("plugin `{}`", used.name))?;
         if let Some(value) = plugin.collect(&module)? {
-            let collected = compiled.collected.entry(name.clone()).or_default();
+            let collected = compiled.collected.entry(used.name.clone()).or_default();
             collected.0.push((module.path.clone(), value));
         }
     }
-    let content = match loader {
-        Loader::Code => {
-            let (code, map) = compile_code(&library.tsconfig, &library.define, mode, &module)?;
-            Content::Text(code, map)
+    match loader {
+        Loader::Code => compile_code(&library.tsconfig, &library.define, mode, module),
+        _ => {
+            Ok(CompiledModule { loader, content: Content::Text(module.code, None), imports: None })
         }
-        _ => Content::Text(module.code, None),
-    };
-    Ok(CompiledModule { loader, content })
+    }
 }
 
 /// Compiles virtual modules claimed by plugins, including ones imported by other virtual modules.
 fn compile_virtual_modules(
     library: &Library,
     mode: Mode,
-    plugins: &NamedPlugins,
+    plugins: &[AttachedPlugin],
     compiled: &mut Compiled,
 ) -> Result<()> {
     if plugins.is_empty() {
         return Ok(());
     }
     let mut pending: Vec<String> = compiled.modules.keys().cloned().collect();
+    let mut owners: BTreeMap<String, &str> = BTreeMap::new();
     while let Some(path) = pending.pop() {
         let module = &compiled.modules[&path];
-        let (Loader::Code, Content::Text(code, _)) = (module.loader, &module.content) else {
+        if module.loader != Loader::Code {
             continue;
-        };
-        for specifier in imports(&path, code)? {
-            let Some((name, plugin)) = claim(plugins, &specifier)? else {
+        }
+        for specifier in module.imports(&path)?.runtime {
+            let Some((name, attached)) = claim(plugins, &specifier)? else {
                 continue;
             };
+            let plugin_name = attached.used.name.as_str();
+            let owner = *owners.entry(name.clone()).or_insert(plugin_name);
+            ensure!(
+                owner == plugin_name,
+                "plugins `{owner}` and `{plugin_name}` both provide `{name}`"
+            );
             ensure!(
                 !library.srcs.contains_key(&name),
                 "a plugin resolved `{specifier}` to the source file {name}"
             );
             if !compiled.modules.contains_key(&name) {
-                let code = plugin
-                    .1
-                    .load(&name)?
-                    .with_context(|| format!("plugin `{}` did not load `{name}`", plugin.0))?;
+                let code = attached
+                    .plugin
+                    .load(&attached.context, &name)?
+                    .with_context(|| format!("plugin `{plugin_name}` did not load `{name}`"))?;
+                // Keep the providing plugin so `files() = []` providers still transform and collect
+                // their own virtual modules; filter other plugins by `files()` and preserve order.
+                let matching: Vec<_> = plugins
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.used.name == plugin_name
+                            || matches_any(&candidate.plugin.files(), &name)
+                    })
+                    .collect();
                 let module = Module { path: name.clone(), code };
                 let module =
-                    compile_text(library, mode, &[plugin], module, Loader::Code, compiled)?;
+                    compile_text(library, mode, &matching, module, Loader::Code, compiled)?;
                 compiled.modules.insert(name.clone(), module);
                 pending.push(name.clone());
             }
@@ -281,12 +334,15 @@ fn compile_virtual_modules(
     Ok(())
 }
 
-type Claim<'a> = (String, &'a (String, Box<dyn LibraryPlugin>));
-
-fn claim<'a>(plugins: &'a NamedPlugins, specifier: &str) -> Result<Option<Claim<'a>>> {
-    for plugin in plugins {
-        if let Some(name) = plugin.1.resolve(specifier)? {
-            return Ok(Some((name, plugin)));
+/// The virtual module behind `specifier` and the plugin that provides it. Plugins are only asked
+/// about the names they declare.
+fn claim<'a>(
+    plugins: &'a [AttachedPlugin<'a>],
+    specifier: &str,
+) -> Result<Option<(String, &'a AttachedPlugin<'a>)>> {
+    for attached in plugins.iter().filter(|attached| attached.used.claims(specifier)) {
+        if let Some(name) = attached.plugin.resolve(specifier)? {
+            return Ok(Some((name, attached)));
         }
     }
     Ok(None)
@@ -297,15 +353,21 @@ pub fn compile_code(
     tsconfig: &EmitOptions,
     define: &BTreeMap<String, String>,
     mode: Mode,
-    module: &Module,
-) -> Result<(String, Option<Box<SourceMap>>)> {
+    module: Module,
+) -> Result<CompiledModule> {
+    let loader = Loader::Code;
     let plain = matches!(extension(&module.path), "js" | "mjs" | "cjs");
     if plain && define.is_empty() && *tsconfig == EmitOptions::default() {
-        return Ok((module.code.clone(), None));
+        return Ok(CompiledModule {
+            loader,
+            content: Content::Text(module.code, None),
+            imports: None,
+        });
     }
     let allocator = Allocator::default();
     let path = Path::new(&module.path);
     let mut program = parse(&allocator, &module.path, &module.code)?;
+    let declared = ImportCollector::collect(&program).specifiers;
     let scoping = SemanticBuilder::new()
         .with_excess_capacity(2.0)
         .with_enum_eval(true)
@@ -327,7 +389,13 @@ pub fn compile_code(
     let options =
         CodegenOptions { source_map_path: Some(path.to_path_buf()), ..Default::default() };
     let output = Codegen::new().with_options(options).build(&program);
-    Ok((output.code, output.map.map(|map| Box::new(map.into_owned()))))
+    let map = output.map.map(|map| Box::new(map.into_owned()));
+    let runtime = ImportCollector::collect(&program).specifiers;
+    Ok(CompiledModule {
+        loader,
+        content: Content::Text(output.code, map),
+        imports: Some(Imports { declared, runtime }),
+    })
 }
 
 fn transform_options(tsconfig: &EmitOptions, mode: Mode) -> Result<TransformOptions> {
@@ -390,41 +458,61 @@ fn join(items: impl IntoIterator<Item = impl Display>) -> String {
     items.join("\n")
 }
 
-/// Every literal specifier in `import`, `export from`, `import()`, and `require()`.
-pub fn imports(path: &str, code: &str) -> Result<BTreeSet<String>> {
+/// Finds the imports and ambient modules of `code`.
+pub fn parse_imports(path: &str, code: &str) -> Result<ImportCollector> {
     let allocator = Allocator::default();
-    let mut collector = ImportCollector::default();
-    collector.visit_program(&parse(&allocator, path, code)?);
-    Ok(collector.0)
+    Ok(ImportCollector::collect(&parse(&allocator, path, code)?))
 }
 
 #[derive(Default)]
-struct ImportCollector(BTreeSet<String>);
+pub struct ImportCollector {
+    pub specifiers: BTreeSet<String>,
+    /// Names, possibly with a `*`, in `declare module "…"`.
+    pub ambient_modules: BTreeSet<String>,
+}
+
+impl ImportCollector {
+    fn collect(program: &Program) -> ImportCollector {
+        let mut collector = ImportCollector::default();
+        collector.visit_program(program);
+        collector
+    }
+}
 
 impl<'a> Visit<'a> for ImportCollector {
     fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
-        self.0.insert(import.source.value.to_string());
+        self.specifiers.insert(import.source.value.to_string());
     }
 
     fn visit_export_from_declaration(&mut self, export: &ExportFromDeclaration<'a>) {
-        self.0.insert(export.source.value.to_string());
+        self.specifiers.insert(export.source.value.to_string());
     }
 
     fn visit_export_all_declaration(&mut self, export: &ExportAllDeclaration<'a>) {
-        self.0.insert(export.source.value.to_string());
+        self.specifiers.insert(export.source.value.to_string());
     }
 
     fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
         if let Expression::StringLiteral(source) = &import.source {
-            self.0.insert(source.value.to_string());
+            self.specifiers.insert(source.value.to_string());
         }
         walk::walk_import_expression(self, import);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(source) = call.common_js_require() {
-            self.0.insert(source.value.to_string());
+            self.specifiers.insert(source.value.to_string());
         }
         walk::walk_call_expression(self, call);
+    }
+
+    fn visit_ts_import_type(&mut self, import: &TSImportType<'a>) {
+        self.specifiers.insert(import.source.value.to_string());
+        walk::walk_ts_import_type(self, import);
+    }
+
+    fn visit_ts_external_module_declaration(&mut self, module: &TSExternalModuleDeclaration<'a>) {
+        self.ambient_modules.insert(module.id.value.to_string());
+        walk::walk_ts_external_module_declaration(self, module);
     }
 }

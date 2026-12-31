@@ -7,5 +7,5 @@ rust_library(
     crate_root = "src/lib.rs",
     edition = "2024",
     visibility = ["PUBLIC"],
-    deps = ["//plugin_api:plugin_api"] + rust_deps("serde"),
+    deps = ["//plugin_api:plugin_api"] + rust_deps("anyhow", "serde"),
 )

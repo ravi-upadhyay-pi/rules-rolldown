@@ -2,7 +2,7 @@ load("//buck2:rust_deps.bzl", "rust_deps")
 
 rust_library(
     name = "plugin_api",
-    srcs = ["src/lib.rs"],
+    srcs = glob(["src/*.rs"]),
     crate = "rolldown_plugin_api",
     crate_root = "src/lib.rs",
     edition = "2024",

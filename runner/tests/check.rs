@@ -1,5 +1,7 @@
 //! The dependency check reads only a library's own files.
 
+use rules_rolldown::plugin::{HostContext, LibraryPlugin, Module};
+use serde::Deserialize;
 use serde_json::json;
 use test_support::Project;
 
@@ -133,4 +135,173 @@ fn check_stylesheet_import_prefers_relative_file() {
 
     // Assert: the folder was used, as it is when linking, so the dependency was not.
     assert!(error.contains("dep `theme` is never imported"), "{error}");
+}
+
+/// Gives meaning to `@text`, which TypeScript cannot parse, and provides `virtual:text`.
+#[derive(Deserialize)]
+struct Text {}
+
+impl LibraryPlugin for Text {
+    fn files(&self) -> Vec<String> {
+        vec!["**/*.tsx".into()]
+    }
+
+    fn resolve(&self, _specifier: &str) -> anyhow::Result<Option<String>> {
+        Ok(Some("text.ts".into()))
+    }
+
+    fn load(&self, _ctx: &HostContext, path: &str) -> anyhow::Result<Option<String>> {
+        Ok((path == "text.ts").then(|| "export const text: string = '';".into()))
+    }
+
+    fn transform(&self, _ctx: &HostContext, module: &mut Module) -> anyhow::Result<()> {
+        module.code = module.code.replace("@text", "import { text } from 'virtual:text';");
+        Ok(())
+    }
+}
+
+/// A library with the `text` plugin.
+fn text_library(code: &str) -> Project {
+    let plugin = json!({"name": "text", "modes": ["development", "production"], "virtual_modules": ["virtual:text"]});
+    let mut project = library(code, json!({"plugins": [plugin]}));
+    project.registry.library::<Text>("text").unwrap();
+    project
+}
+
+#[test]
+fn check_custom_syntax_and_virtual_module_pass() {
+    // Arrange: code that only parses after the plugin changed it.
+    let project = text_library("@text\nexport const main = text;");
+
+    // Act: check the library.
+    let result = project.check("//app");
+
+    // Assert: it passes, with the virtual module it imports.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn check_type_import_of_virtual_module_passes() {
+    // Arrange: an import that is gone before the plugin is asked about it.
+    let project =
+        text_library("import type { Text } from 'virtual:text';\nexport type Main = Text;");
+
+    // Act: check the library.
+    let result = project.check("//app");
+
+    // Assert: the plugin's declaration is enough.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn check_wildcard_bundle_import_passes() {
+    // Arrange: a library whose bundle plugin declares a wildcard virtual module.
+    let project = Project::new().library(
+        "//app",
+        &[("app/main.ts", "import 'virtual:msg/one';")],
+        json!({"bundle_imports": ["virtual:msg/*"]}),
+    );
+
+    // Act: check the library.
+    let result = project.check("//app");
+
+    // Assert: the declared wildcard covers the import.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn check_undeclared_import_from_plugin_output_fails() {
+    // Arrange: an undeclared import next to the plugin's syntax.
+    let project = text_library("@text\nimport { missing } from 'missing';\nmissing(text);");
+
+    // Act: check the library.
+    let error = project.check_error("//app");
+
+    // Assert: it is reported, and nothing else is.
+    assert!(error.contains("`missing` is not provided by `deps`"), "{error}");
+    assert!(!error.contains("virtual:text"), "{error}");
+}
+
+#[test]
+fn check_undeclared_type_import_fails() {
+    // Arrange: every way to import only types, from packages that are not declared.
+    let imports = [
+        "import type { A } from 'missing';\nexport type Main = A;",
+        "import { type A } from 'missing';\nexport type Main = A;",
+        "export type { A } from 'missing';",
+        "export type Main = import('missing').A;",
+    ];
+
+    // Act: check each.
+    let errors = imports.map(|code| library(code, json!({})).check_error("//app"));
+
+    // Assert: all are reported.
+    for error in errors {
+        assert!(error.contains("the types of `missing` are not provided"), "{error}");
+    }
+}
+
+#[test]
+fn check_private_type_import_fails() {
+    // Arrange: a type from a file that the other library does not export.
+    let code = "import type { A } from '../ui/private';\nimport '@app/ui';\nexport type Main = A;";
+    let project = library(code, json!({"deps": {"@app/ui": "//ui"}}));
+
+    // Act: check the library.
+    let error = project.check_error("//app");
+
+    // Assert: the owner is named.
+    assert!(error.contains("private to //ui"), "{error}");
+}
+
+#[test]
+fn check_type_import_from_declarations_passes() {
+    // Arrange: types from `types`, from ambient modules, and from a file that is not a module.
+    let code = "import type { A } from 'csstype';
+import type { B } from '@scope/untyped/sub';
+import type { C } from 'ambient';
+import type { D } from './shader.glsl';
+import type { E } from './shapes';
+import type { F } from './shapes.js';
+export type Main = A | B | C | D | E | F;";
+    let types =
+        json!({"csstype": "csstype@3.0.0", "@types/scope__untyped": "@types/scope__untyped@1.0.0"});
+    let ambient = "declare module 'ambient' { export type C = 1; }\ndeclare module '*.glsl' { export type D = 1; }";
+    let shapes = "export type E = 1;\nexport type F = 1;";
+    let files =
+        [("app/main.tsx", code), ("app/ambient.d.ts", ambient), ("app/shapes.d.ts", shapes)];
+    let project = Project::new().library("//app", &files, json!({"types": types}));
+
+    // Act: check the library.
+    let result = project.check("//app");
+
+    // Assert: it passes.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn check_type_only_node_builtin_passes_for_browser_and_neutral() {
+    // Arrange: type-only imports of `node:*` modules across browser and neutral platforms.
+    let imports = [
+        "import type { Stats } from 'node:fs';\nexport type Main = Stats;",
+        "import { type Stats } from 'node:fs';\nexport type Main = Stats;",
+        "export type { Stats } from 'node:fs';",
+        "export type Main = import('node:path').ParsedPath;",
+    ];
+    let platforms = [json!(["browser"]), json!(["neutral"])];
+
+    // Act: check each import form on each non-Node platform.
+    let results: Vec<_> = platforms
+        .iter()
+        .flat_map(|platform| {
+            imports
+                .iter()
+                .map(move |code| library(code, json!({"platforms": platform})).check("//app"))
+        })
+        .collect();
+
+    // Assert: erased type-only Node imports are allowed off Node.
+    for result in results {
+        assert!(result.is_ok(), "{result:?}");
+    }
 }

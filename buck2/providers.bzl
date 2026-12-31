@@ -1,7 +1,6 @@
 """Providers passed between the Buck2 rules."""
 
-# Holds `struct(spec, compiled)` per library: its spec with artifacts as paths, and its compiled
-# directory per mode.
+# Holds a `linkable` per library.
 LibrarySet = transitive_set()
 
 RolldownInfo = provider(
@@ -32,6 +31,41 @@ TsConfigInfo = provider(
         "options": provider_field(dict),
     },
 )
+
+RolldownPluginInfo = provider(
+    doc = "A plugin that libraries and bundles can attach.",
+    fields = {
+        # Name that the plugin registers in the runner.
+        "plugin_name": provider_field(str),
+        # Whether every runner contains the plugin.
+        "builtin": provider_field(bool),
+        # Label and crate name of the Rust library, unless `builtin`.
+        "rust_lib": provider_field(typing.Any),
+        "crate_name": provider_field(str | None),
+        # `lib`, `bundle`, or `both`.
+        "scope": provider_field(str),
+        "modes": provider_field(list[str]),
+        "tsconfig": provider_field(TsConfigInfo | None),
+        "typings": provider_field(list[Artifact]),
+        "virtual_modules": provider_field(list[str]),
+        # npm packages.
+        "runtime_deps": provider_field(list[Dependency]),
+        # Name to `RunInfo`, or to a file that is not runnable by itself.
+        "tools": provider_field(dict[str, RunInfo | Artifact]),
+        "default_inputs": provider_field(dict[str, Artifact]),
+        "options": provider_field(dict),
+    },
+)
+
+def linkable(spec, compiled = {}, has_custom_plugins = False):
+    """An entry of `LibrarySet`.
+
+    Args:
+      spec: Spec of a library or package, with artifacts as paths.
+      compiled: Mode to compiled directory.
+      has_custom_plugins: Whether compiling needs plugins that the stock runner lacks.
+    """
+    return struct(spec = spec, compiled = compiled, has_custom_plugins = has_custom_plugins)
 
 def label_id(label):
     """Formats a label without its configuration."""

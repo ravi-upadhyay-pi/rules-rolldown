@@ -6,6 +6,7 @@ for the runner.
 
 PLATFORMS = ["browser", "node", "neutral"]
 MODES = ["development", "production"]
+SCOPES = ["lib", "bundle", "both"]
 FORMATS = ["esm", "cjs", "iife"]
 TEST_ENVS = ["happy-dom", "node", "browser"]
 JSX = ["react-jsx", "react-jsxdev", "react", "preserve"]
@@ -119,44 +120,103 @@ def check_options(tsconfig, platforms):
     lib = ["esnext", "dom", "dom.iterable"] if platforms == ["browser"] else ["esnext"]
     return {"lib": lib} | {name: tsconfig[name] for name in CHECK_OPTIONS if name in tsconfig}
 
-def plugin(name, modes = MODES, inputs = {}, **options):
-    """Attaches a plugin to a library or bundle.
+def _claims_overlap(first, second):
+    """Whether two entries of `virtual_modules` can name the same module."""
+    if first.endswith("*") and second.endswith("*"):
+        return first[:-1].startswith(second[:-1]) or second[:-1].startswith(first[:-1])
+    if second.endswith("*"):
+        first, second = second, first
+    return second.startswith(first[:-1]) if first.endswith("*") else first == second
+
+def virtual_patterns_error(field, patterns):
+    """Returns why a `virtual_modules` or `bundle_imports` pattern list is invalid, or `None`."""
+    for pattern in patterns:
+        prefix = pattern[:-1] if pattern.endswith("*") else pattern
+        if pattern in ["", "*"] or "*" in prefix:
+            return "`%s` must be names, or prefixes followed by one `*`, got %r" % (field, pattern)
+        is_path = (
+            pattern.startswith("/")
+            or prefix in [".", ".."]
+            or pattern.startswith("./")
+            or pattern.startswith("../")
+            or "/../" in prefix
+            or prefix.endswith("/..")
+        )
+        if is_path:
+            return "`%s` cannot contain filesystem paths, got %r" % (field, pattern)
+    return None
+
+def plugin_error(plugin):
+    """Returns what is wrong with a `RolldownPluginInfo` by itself, or `None`."""
+    if plugin.scope not in SCOPES:
+        return "`scope` must be one of %s, got %r" % (", ".join(SCOPES), plugin.scope)
+    if not plugin.modes:
+        return "`modes` is empty"
+    for mode in plugin.modes:
+        if mode not in MODES:
+            return "`modes` must be from %s, got %r" % (", ".join(MODES), mode)
+    error = virtual_patterns_error("virtual_modules", plugin.virtual_modules)
+    if error:
+        return error
+    for option in plugin.default_inputs:
+        if option in plugin.options:
+            return "`%s` is in both `default_inputs` and `options`" % option
+    if plugin.scope == "bundle" and (plugin.runtime_deps or plugin.tsconfig):
+        return "`runtime_deps` and `tsconfig` apply to libraries, so they need `scope = \"lib\"` or `scope = \"both\"`"
+    return None
+
+def plugins_error(phase, plugins):
+    """Returns why `plugins` cannot run together in `phase` (`lib`, `bundle`, or `None` for any), or `None`."""
+    names = []
+    claims = []
+    for plugin in plugins:
+        name = plugin.plugin_name
+        if phase != None and plugin.scope not in [phase, "both"]:
+            rules = {"bundle": "`rolldown_bundle`", "lib": "`rolldown_lib`"}
+            return "plugin `%s` has `scope = %r`; attach it to a %s instead" % (name, plugin.scope, rules[plugin.scope])
+        if name in names:
+            return "two plugins are named `%s`" % name
+        for claim in plugin.virtual_modules:
+            for other, owner in claims:
+                if _claims_overlap(claim, other):
+                    return "plugins `%s` and `%s` both provide virtual modules: %r and %r" % (owner, name, other, claim)
+        names.append(name)
+        claims += [(claim, name) for claim in plugin.virtual_modules]
+    return None
+
+def plugin_use(plugin, node, may_match_nothing = False):
+    """Describes an attached plugin to the runner.
 
     Args:
-      name: Name the plugin registered in the runner.
-      modes: Modes in which the plugin runs.
-      inputs: Option name to file label. The plugin receives the file's path as that option.
-      **options: Remaining options, passed to the plugin.
+      plugin: `RolldownPluginInfo`.
+      node: Command that runs Node.js, which only custom plugins receive.
+      may_match_nothing: Whether the library may lack files for the plugin.
     """
-    for mode in modes:
-        one_of("plugin(%r)" % name, "modes", mode, MODES)
-    for option in inputs:
-        if option in options:
-            fail("plugin(%r): `%s` is both an input and an option" % (name, option))
-    return struct(name = name, modes = modes, inputs = inputs, options = options)
+    use = {
+        "name": plugin.plugin_name,
+        "modes": plugin.modes,
+        "options": plugin.options | plugin.default_inputs,
+        "virtual_modules": plugin.virtual_modules,
+        "tools": plugin.tools,
+        "may_match_nothing": may_match_nothing,
+    }
+    return use if plugin.builtin else use | {"node": node}
 
-def lower_plugins(plugins):
-    """Splits plugins into JSON-friendly uses, input labels, and `index:option` keys per label."""
-    uses = []
-    labels = []
-    keys = []
-    for index, use in enumerate(plugins):
-        uses.append({"name": use.name, "modes": use.modes, "options": use.options})
-        for option, label in use.inputs.items():
-            labels.append(label)
-            keys.append("%d:%s" % (index, option))
-    return struct(uses = uses, input_labels = labels, input_keys = keys)
+def plugin_tsconfig(plugins):
+    """The `tsconfig` that `plugins` provide or `None`, and an error if they disagree or `None`."""
+    providers = [plugin for plugin in plugins if plugin.tsconfig]
+    for plugin in providers[1:]:
+        if plugin.tsconfig.options != providers[0].tsconfig.options:
+            return None, "plugins `%s` and `%s` provide different `tsconfig`s; set `tsconfig` to choose" % (
+                providers[0].plugin_name,
+                plugin.plugin_name,
+            )
+    return providers[0].tsconfig if providers else None, None
 
-def bind_plugin_inputs(uses, keys, paths):
-    """Sets each plugin's file options now that their paths are known."""
-    options = [dict(use["options"]) for use in uses]
-    for key, path in zip(keys, paths):
-        index, option = key.split(":")
-        options[int(index)][option] = path
-    return [
-        {"name": use["name"], "modes": use["modes"], "options": options[index]}
-        for index, use in enumerate(uses)
-    ]
+def html_options(title, public_path, entries):
+    """Options of the built-in `html` plugin."""
+    options = {"title": title, "public_path": public_path}
+    return options if entries == None else options | {"entries": entries}
 
 def lower_exports(owner, exports, srcs):
     """Validates `exports` and returns subpath to logical path, or `None` when undeclared."""
@@ -199,7 +259,7 @@ def library_spec(
       module_types: File extension to loader.
       side_effects: Logical paths that run on import, or `None` to analyze each module.
       platforms: Platforms the library supports.
-      plugins: Result of `bind_plugin_inputs`.
+      plugins: Results of `plugin_use`.
       bundle_imports: Specifiers the bundle's plugins provide.
       keep_deps: Ids of deps exempt from the unused check.
       types: Packages that only provide types, as `struct(id, name)`.
@@ -210,6 +270,9 @@ def library_spec(
         fail("%s: `platforms` is empty" % id)
     for platform in platforms:
         one_of(id, "platforms", platform, PLATFORMS)
+    error = virtual_patterns_error("bundle_imports", bundle_imports)
+    if error:
+        fail("%s: %s" % (id, error))
     return {
         "id": id,
         "name": name,
@@ -278,23 +341,39 @@ def surface(spec):
         "exports": spec["exports"],
     }
 
-def _without_types(spec):
-    """Returns a library spec without `types`, so non-typecheck actions keep stable cache keys."""
-    return {key: value for key, value in spec.items() if key != "types"}
+def _without(spec, field):
+    """Returns a spec without `field`, so actions that do not read it keep stable cache keys."""
+    return {key: value for key, value in spec.items() if key != field}
+
+def prebundled_spec(spec, compiled):
+    """A library spec that links the directory `compiled`, without what only compiling needs.
+
+    Sources matter only by name, and plugins not at all, so neither are inputs of the link.
+    """
+    return _without(spec, "plugins") | {
+        "compiled": compiled,
+        "srcs": {path: "" for path in spec["srcs"]},
+    }
 
 def check_spec(library, deps):
     """Describes an import check of the spec `library` against its deps' `surface`s."""
-    return {"library": _without_types(library)} | _by_kind(deps)
+    return {"library": library} | _by_kind(deps)
 
-def typecheck_spec(library, libraries, options, associates = []):
-    """Describes a type check to the runner.
+def typecheck_spec(library, libraries, options, associates = [], typings = {}):
+    """Describes a type check to the type checker, which runs no plugins.
 
     Args:
       library: Id of the library to check.
       libraries: Specs of every library and package that its types can refer to.
       options: Result of `check_options`.
       associates: Ids of libraries whose private files the library may import.
+      typings: Logical path to `.d.ts` file that only the checked library sees.
     """
+    specs = [_without(spec, "plugins") for spec in libraries]
+    libraries = [
+        spec | {"srcs": spec["srcs"] | typings} if spec["id"] == library else spec
+        for spec in specs
+    ]
     return {
         "library": library,
         "options": options,
@@ -329,7 +408,7 @@ def bundle_spec(
       format: Module format of the output.
       target: Oldest supported runtime, such as `es2020`.
       define: Constants for all code that its library did not already define.
-      plugins: Result of `bind_plugin_inputs`.
+      plugins: Results of `plugin_use`.
       minify: Whether to minify.
       sourcemap: Whether to write source maps.
       single_file: Whether dynamic imports are inlined.
@@ -344,7 +423,7 @@ def bundle_spec(
     if not entries:
         fail("%s: `entries` is empty" % label)
     by_kind = _by_kind(libraries)
-    by_kind["libraries"] = [_without_types(spec) for spec in by_kind["libraries"]]
+    by_kind["libraries"] = [_without(spec, "types") for spec in by_kind["libraries"]]
     return {
         "label": label,
         "entries": {
@@ -373,8 +452,8 @@ def test_platform(owner, env, screenshot):
         fail("%s: `screenshot` needs `env = \"browser\"`" % owner)
     return "node" if env == "node" else "browser"
 
-def render_cli_main(crates):
-    """Rust source of a runner that adds plugin crates to the stock ones."""
+def render_runner_main(crates):
+    """Rust source of a runner that adds plugin crates to the built-in ones."""
     register = ["banner_plugin", "html_plugin"] + crates
     return """use std::process::ExitCode;
 

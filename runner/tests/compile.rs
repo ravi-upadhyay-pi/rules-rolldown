@@ -1,7 +1,7 @@
 //! Compiler options and the JavaScript they produce.
 
 use anyhow::Result;
-use rules_rolldown::compile::compile_code;
+use rules_rolldown::compile::{Content, compile_code};
 use rules_rolldown::manifest::{Mode, Platform};
 use rules_rolldown::plugin::Module;
 use rules_rolldown::tsconfig::{EmitOptions, Jsx};
@@ -14,7 +14,10 @@ const PREACT: &str =
 
 fn compile(tsconfig: EmitOptions, code: &str) -> Result<String> {
     let module = Module { path: "app/main.tsx".into(), code: code.into() };
-    Ok(compile_code(&tsconfig, &BTreeMap::new(), Mode::Production, &module)?.0)
+    match compile_code(&tsconfig, &BTreeMap::new(), Mode::Production, module)?.content {
+        Content::Text(code, _) => Ok(code),
+        Content::File(file) => panic!("compiled code is in {}", file.display()),
+    }
 }
 
 fn preact(jsx: Jsx) -> EmitOptions {

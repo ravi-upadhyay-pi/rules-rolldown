@@ -1,13 +1,14 @@
 load(
     "//:defs.bzl",
+    "banner_plugin",
+    "html_plugin",
     "npm_lock_test",
     "npm_packages",
-    "plugin",
     "rolldown_bundle",
-    "rolldown_cli",
     "rolldown_dev",
     "rolldown_lib",
     "rolldown_npm_lib",
+    "rolldown_plugin",
     "rolldown_test",
     "rolldown_toolchain",
     "tsconfig",
@@ -44,13 +45,12 @@ rolldown_lib(
         "ui/button.tsx",
         "ui/counter.ts",
         "ui/icon.svg",
-        "ui/messages.d.ts",
         "ui/translate.ts",
     ],
     bundle_imports = ["virtual:messages"],
     exports = {".": "ui/button.tsx"},
     module_name = "@app/ui",
-    plugins = [plugin("messages")],
+    plugins = [":messages"],
     prebundle = True,
     types = [":@types/react"],
     deps = [
@@ -66,19 +66,25 @@ rolldown_npm_lib(
     package_json = "third_party/greeting/package.json",
 )
 
-PLUGINS = [
-    plugin("messages"),
-    plugin(
-        "html",
-        title = "rules-rolldown example",
-    ),
-]
+html_plugin(
+    name = "html",
+    title = "rules-rolldown example",
+)
+
+banner_plugin(
+    name = "license",
+    text = "/* rules-rolldown example, MIT license */",
+)
 
 rolldown_bundle(
     name = "app",
     entry = ":main",
     minify = True,
-    plugins = PLUGINS,
+    plugins = [
+        ":html",
+        ":license",
+        ":messages",
+    ],
     sourcemap = True,
     target = "es2020",
     visibility = ["//tests/..."],
@@ -88,7 +94,10 @@ rolldown_bundle(
 rolldown_dev(
     name = "dev",
     entry = ":main",
-    plugins = PLUGINS,
+    plugins = [
+        ":html",
+        ":messages",
+    ],
 )
 
 _PLUGIN_DEPS = rust_deps(
@@ -99,11 +108,22 @@ _PLUGIN_DEPS = rust_deps(
     "oxc_span",
 )
 
-# A runner that also contains this app's own plugin.
-rolldown_cli(
-    name = "cli",
-    plugins = {"messages_plugin": "messages_plugin/lib.rs"},
-    deps = ["//:plugin_sdk"] + _PLUGIN_DEPS,
+# This app's own plugin: collects messages from libraries and provides them to the bundle.
+rolldown_plugin(
+    name = "messages",
+    srcs = ["messages_plugin/lib.rs"],
+    scope = "both",
+    typings = ["messages_plugin/messages.d.ts"],
+    virtual_modules = ["virtual:messages"],
+    deps = _PLUGIN_DEPS,
+)
+
+# A second plugin from the same crate, with a file as its option.
+rolldown_plugin(
+    name = "spanish",
+    default_inputs = {"translations": "ui/spanish.json"},
+    impl = ":messages_lib",
+    plugin_name = "translate",
 )
 
 # Options of every target that does not set its own.
@@ -112,11 +132,14 @@ tsconfig(
     no_unchecked_indexed_access = True,
 )
 
-# Repo-level toolchain wired in `.buckconfig` so all targets use `:cli` without per-target `cli =`.
+# Set as `[rolldown] toolchain` in `.buckconfig`, so every target can attach these plugins.
 rolldown_toolchain(
     name = "toolchain",
     default_tsconfig = ":tsconfig",
-    runner = ":cli",
+    plugins = [
+        ":messages",
+        ":spanish",
+    ],
     visibility = ["PUBLIC"],
 )
 
@@ -131,8 +154,8 @@ _TEST_TYPES = [
         name = "ui_test" + suffix,
         srcs = ["ui/button.test.tsx"],
         associates = [":ui"],
-        bundle_plugins = [plugin("messages")],
         force_raw = force_raw,
+        plugins = [":messages"],
         types = _TEST_TYPES,
         deps = [
             ":react",
@@ -148,9 +171,9 @@ _TEST_TYPES = [
 rolldown_test(
     name = "server_test",
     srcs = ["app/server.test.tsx"],
-    bundle_plugins = [plugin("messages")],
     env = "node",
     mode = "production",
+    plugins = [":messages"],
     types = _TEST_TYPES,
     deps = [
         ":ui",
@@ -163,8 +186,8 @@ rolldown_test(
 rolldown_test(
     name = "browser_test",
     srcs = ["ui/button.browser.test.tsx"],
-    bundle_plugins = [plugin("messages")],
     env = "browser",
+    plugins = [":messages"],
     screenshot = True,
     types = _TEST_TYPES,
     deps = [
@@ -180,10 +203,7 @@ rolldown_test(
         name = "translated_%s_test" % env.replace("-", "_"),
         srcs = ["ui/translated.test.tsx"],
         env = env,
-        plugins = [plugin(
-            "messages",
-            inputs = {"translations": "ui/spanish.json"},
-        )],
+        plugins = [":spanish"],
     )
     for env in [
         "node",
@@ -192,16 +212,15 @@ rolldown_test(
     ]
 ]
 
-# Exercises both source-level `plugins` and link-level `bundle_plugins` on the same test target.
+# `:spanish` changes the test's own source, and `:messages` provides a module that `:ui` imports.
 rolldown_test(
     name = "combined_plugins_test",
     srcs = ["ui/combined.test.tsx"],
-    bundle_plugins = [plugin("messages")],
     env = "node",
-    plugins = [plugin(
-        "messages",
-        inputs = {"translations": "ui/spanish.json"},
-    )],
+    plugins = [
+        ":messages",
+        ":spanish",
+    ],
     types = _TEST_TYPES,
     deps = [
         ":ui",

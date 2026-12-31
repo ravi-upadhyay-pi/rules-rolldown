@@ -2,16 +2,15 @@
 
 load(
     "//starlark:core.bzl",
-    "bind_plugin_inputs",
     "bundle_spec",
     "check_spec",
     "compile_spec",
     "library_spec",
-    "lower_plugins",
     "npm_spec",
-    "plugin",
+    "prebundled_spec",
     "surface",
     "test_platform",
+    "typecheck_spec",
 )
 load("//starlark:npm.bzl", "npm_transitive")
 load(":assert_eq.bzl", "assert_eq")
@@ -56,7 +55,7 @@ def _check_spec_separates_packages():
     check = check_spec(library, [surface(_library(id = "//shared")), surface(package)])
     assert_eq(["//shared"], [spec["id"] for spec in check["libraries"]])
     assert_eq(["//react"], [spec["id"] for spec in check["packages"]])
-    assert_eq("types" in check["library"], False)
+    assert_eq({"@types/react": "//@types/react"}, check["library"]["types"])
     assert_eq("out/" in json.encode(check["packages"]), False)
 
 def _bundle_spec_omits_types():
@@ -70,15 +69,23 @@ def _bundle_spec_omits_types():
     )
     assert_eq("types" in bundle["libraries"][0], False)
 
-def _plugin_inputs_become_options():
-    lowered = lower_plugins([
-        plugin("banner", text = "hi"),
-        plugin("html", modes = ["production"], inputs = {"template": ":page"}, title = "App"),
-    ])
-    bound = bind_plugin_inputs(lowered.uses, lowered.input_keys, ["app/page.html"])
-    assert_eq([":page"], lowered.input_labels)
-    assert_eq({"title": "App", "template": "app/page.html"}, bound[1]["options"])
-    assert_eq({"text": "hi"}, bound[0]["options"])
+def _prebundled_spec_omits_what_compiling_reads():
+    library = _library(plugins = [{"name": "solid", "options": {"wasm": "out/solid.wasm"}}])
+    prebundled = prebundled_spec(library, "out/compiled")
+    assert_eq("out/compiled", prebundled["compiled"])
+    assert_eq({"ui/ui.ts": ""}, prebundled["srcs"])
+    assert_eq("plugins" in prebundled, False)
+
+def _typecheck_spec_omits_plugins():
+    library = _library(plugins = [{"name": "solid", "options": {"wasm": "out/solid.wasm"}}])
+    check = typecheck_spec("//ui", [library], {})
+    assert_eq("solid" in json.encode(check), False)
+
+def _typecheck_spec_shows_typings_to_checked_library_only():
+    libraries = [_library(), _library(id = "//app", srcs = {"app/app.ts": "out/app.ts"}, exports = {})]
+    check = typecheck_spec("//app", libraries, {}, typings = {".plugins/solid/solid.d.ts": "out/solid.d.ts"})
+    assert_eq(["ui/ui.ts"], check["libraries"][0]["srcs"].keys())
+    assert_eq(["app/app.ts", ".plugins/solid/solid.d.ts"], check["libraries"][1]["srcs"].keys())
 
 def _test_platform_follows_env():
     assert_eq("browser", test_platform("t", "happy-dom", screenshot = False))
@@ -102,6 +109,8 @@ def check_core_helpers():
     _surface_omits_locations()
     _check_spec_separates_packages()
     _bundle_spec_omits_types()
-    _plugin_inputs_become_options()
+    _prebundled_spec_omits_what_compiling_reads()
+    _typecheck_spec_omits_plugins()
+    _typecheck_spec_shows_typings_to_checked_library_only()
     _test_platform_follows_env()
     _npm_transitive_handles_cycles()

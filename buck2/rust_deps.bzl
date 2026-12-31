@@ -42,7 +42,7 @@ _VERSIONS = {
     "tsrs_vfs": "7.1.0",
 }
 
-# Crate name to label. The cell is explicit because `rolldown_cli` also runs in other repositories.
+# Crate name to label. The cell is explicit because `rolldown_runner` also runs in other repositories.
 RUST_DEPS = {
     name: "third_party//rust/{0}/{1}:{0}".format(name, version)
     for name, version in _VERSIONS.items()

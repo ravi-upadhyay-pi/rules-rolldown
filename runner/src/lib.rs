@@ -68,12 +68,10 @@ enum Command {
 }
 
 /// Runs the command line with the plugins added by `register`.
-pub fn main(register: &[fn(&mut Registry)]) -> ExitCode {
+pub fn main(register: &[fn(&mut Registry) -> Result<()>]) -> ExitCode {
     let mut registry = Registry::default();
-    for register in register {
-        register(&mut registry);
-    }
-    match run(Cli::parse().command, &registry) {
+    let registered = register.iter().try_for_each(|register| register(&mut registry));
+    match registered.and_then(|()| run(Cli::parse().command, &registry)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");

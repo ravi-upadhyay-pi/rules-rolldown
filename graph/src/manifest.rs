@@ -73,6 +73,63 @@ pub struct PluginUse {
     #[serde(default)]
     pub options: Map<String, Value>,
     pub modes: Vec<Mode>,
+    /// Modules only this plugin may provide, or prefixes of their names when ending in `*`.
+    #[serde(default)]
+    pub virtual_modules: Vec<String>,
+    /// Command that runs Node.js; absent for built-in plugins.
+    #[serde(default)]
+    pub node: Vec<PathBuf>,
+    /// Name to the command of a program the plugin runs, or to a single file.
+    #[serde(default)]
+    pub tools: BTreeMap<String, Tool>,
+    /// Whether the library may lack files for the plugin.
+    #[serde(default)]
+    pub may_match_nothing: bool,
+}
+
+/// How the build describes a program: a command, or the path of a file.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Tool {
+    Command(Vec<PathBuf>),
+    File(PathBuf),
+}
+
+/// Whether any declared virtual module pattern (exact, or ending in `*`) matches `specifier`.
+pub fn matches_virtual(patterns: &[String], specifier: &str) -> bool {
+    patterns.iter().any(|claim| match claim.strip_suffix('*') {
+        Some(prefix) => specifier.starts_with(prefix),
+        None => claim == specifier,
+    })
+}
+
+/// Returns why a `virtual_modules` or `bundle_imports` pattern list is invalid, or `None`.
+pub fn virtual_patterns_error(field: &str, patterns: &[String]) -> Option<String> {
+    for pattern in patterns {
+        let prefix = pattern.strip_suffix('*').unwrap_or(pattern);
+        if pattern.is_empty() || pattern == "*" || prefix.contains('*') {
+            return Some(format!(
+                "`{field}` must be names, or prefixes followed by one `*`, got `{pattern}`"
+            ));
+        }
+        let is_path = pattern.starts_with('/')
+            || matches!(prefix, "." | "..")
+            || pattern.starts_with("./")
+            || pattern.starts_with("../")
+            || prefix.contains("/../")
+            || prefix.ends_with("/..");
+        if is_path {
+            return Some(format!("`{field}` cannot contain filesystem paths, got `{pattern}`"));
+        }
+    }
+    None
+}
+
+impl PluginUse {
+    /// Whether the plugin may provide the module `specifier`.
+    pub fn claims(&self, specifier: &str) -> bool {
+        matches_virtual(&self.virtual_modules, specifier)
+    }
 }
 
 /// Everything needed to link one bundle, test, or dev build.

@@ -1,4 +1,4 @@
-//! The stock runner, used by every target that needs no custom plugin.
+//! The stock runner, used by every target without custom plugins.
 
 use std::process::ExitCode;
 

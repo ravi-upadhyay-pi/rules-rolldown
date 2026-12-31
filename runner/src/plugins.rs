@@ -1,32 +1,48 @@
 //! Creates the plugins that libraries and bundles attach, and limits what bundle plugins can do.
 
-use crate::manifest::{Bundle, Library, Mode, PluginUse};
-use crate::plugin::{Collected, LibraryPlugin, Registry};
-use anyhow::{Context, Result, anyhow, ensure};
+use crate::link::Host;
+use crate::manifest::{Bundle, Library, Mode, PluginUse, Tool};
+use crate::plugin::{Collected, EmittedNames, HostContext, LibraryPlugin, Registry};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use rolldown_common::ResolvedExternal::Bool;
 use rolldown_plugin::{
     HookAddonArgs, HookGenerateBundleArgs, HookInjectionOutputReturn, HookLoadArgs, HookLoadReturn,
     HookNoopReturn, HookRenderChunkArgs, HookRenderChunkReturn, HookResolveIdArgs,
-    HookResolveIdReturn, HookUsage, Plugin, PluginContext, Pluginable, SharedLoadPluginContext,
+    HookResolveIdOutput, HookResolveIdReturn, HookUsage, Plugin, PluginContext, PluginHookMeta,
+    Pluginable, SharedLoadPluginContext,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Prefix of ids for virtual modules owned by a library.
 pub const VIRTUAL: &str = "\0library:";
 
-/// The plugins that `library` attaches in `mode`, by name.
-pub fn library_plugins(
+/// A library plugin with what the build says about it.
+pub struct AttachedPlugin<'a> {
+    pub used: &'a PluginUse,
+    pub context: HostContext,
+    pub plugin: Box<dyn LibraryPlugin>,
+}
+
+/// The plugins that `library` attaches in `mode`.
+pub fn library_plugins<'a>(
     registry: &Registry,
-    library: &Library,
+    library: &'a Library,
     mode: Mode,
-) -> Result<Vec<(String, Box<dyn LibraryPlugin>)>> {
-    active(&library.plugins, mode)
+) -> Result<Vec<AttachedPlugin<'a>>> {
+    active(&library.plugins, mode, &library.id)?
+        .into_iter()
         .map(|used| {
             let factory = find(&registry.library, used, &library.id, "library")?;
-            let plugin = factory(&used.options)
-                .with_context(|| format!("{}: plugin `{}`", library.id, used.name))?;
-            Ok((used.name.clone(), plugin))
+            let describe = || format!("{}: plugin `{}`", library.id, used.name);
+            let plugin = factory(&used.options).with_context(describe)?;
+            Ok(AttachedPlugin {
+                used,
+                context: host_context(used, &EmittedNames::default()).with_context(describe)?,
+                plugin,
+            })
         })
         .collect()
 }
@@ -36,18 +52,19 @@ pub fn bundle_plugins(
     registry: &Registry,
     bundle: &Bundle,
     mut collected: BTreeMap<String, Collected>,
+    host: &Arc<Host>,
 ) -> Result<Vec<Arc<dyn Pluginable>>> {
     let label = &bundle.label;
-    let libraries = bundle.libraries.iter();
-    let imports: Arc<BTreeSet<String>> =
-        Arc::new(libraries.flat_map(|library| library.bundle_imports.clone()).collect());
-    let created = active(&bundle.plugins, bundle.mode)
+    let names = EmittedNames::default();
+    let created = active(&bundle.plugins, bundle.mode, label)?
+        .into_iter()
         .map(|used| {
             let factory = find(&registry.bundle, used, label, "bundle")?;
             let data = collected.remove(&used.name).unwrap_or_default();
-            let plugin = factory(&used.options, data)
+            let plugin = host_context(used, &names)
+                .and_then(|context| factory(&used.options, data, context))
                 .with_context(|| format!("{label}: plugin `{}`", used.name))?;
-            Ok(Arc::new(BundleScope { plugin, imports: Arc::clone(&imports) })
+            Ok(Arc::new(BundleScope { plugin, used: used.clone(), host: Arc::clone(host) })
                 as Arc<dyn Pluginable>)
         })
         .collect::<Result<_>>()?;
@@ -59,8 +76,37 @@ pub fn bundle_plugins(
     Ok(created)
 }
 
-fn active(plugins: &[PluginUse], mode: Mode) -> impl Iterator<Item = &PluginUse> {
-    plugins.iter().filter(move |used| used.modes.contains(&mode))
+/// The plugins that run in `mode`, which must have different names.
+fn active<'a>(plugins: &'a [PluginUse], mode: Mode, owner: &str) -> Result<Vec<&'a PluginUse>> {
+    let active: Vec<_> = plugins.iter().filter(|used| used.modes.contains(&mode)).collect();
+    let mut names = BTreeSet::new();
+    for used in &active {
+        ensure!(names.insert(&used.name), "{owner}: plugin `{}` is attached twice", used.name);
+    }
+    Ok(active)
+}
+
+fn host_context(used: &PluginUse, names: &EmittedNames) -> Result<HostContext> {
+    let tool = |(name, tool): (&String, &Tool)| {
+        let path = match tool {
+            Tool::File(path) => path,
+            Tool::Command(command) => single_program(name, command)?,
+        };
+        Ok((name.clone(), path.clone()))
+    };
+    let node = (!used.node.is_empty()).then(|| single_program("node", &used.node).cloned());
+    Ok(HostContext::new(
+        node.transpose()?,
+        used.tools.iter().map(tool).collect::<Result<_>>()?,
+        names.clone(),
+    ))
+}
+
+fn single_program<'a>(name: &str, command: &'a [PathBuf]) -> Result<&'a PathBuf> {
+    match command {
+        [program] => Ok(program),
+        _ => bail!("tool `{name}` must be a program without arguments, got {command:?}"),
+    }
 }
 
 fn find<'a, F>(
@@ -71,21 +117,20 @@ fn find<'a, F>(
 ) -> Result<&'a F> {
     factories.get(used.name.as_str()).ok_or_else(|| {
         anyhow!(
-            "{owner}: no {kind} plugin named `{}` in this `rolldown_cli` (it has {:?})",
+            "{owner}: no {kind} plugin named `{}` in this `rolldown_runner` (it has {:?})",
             used.name,
             factories.keys().collect::<Vec<_>>()
         )
     })
 }
 
-/// Exposes only output hooks and virtual modules, so a bundle plugin cannot change library code.
-///
-/// The host plugin runs first and loads every library module, so `load` only sees virtual modules.
+/// Exposes only output hooks and the plugin's own virtual modules, so a bundle plugin cannot change
+/// the code of libraries and packages.
 #[derive(Debug)]
 struct BundleScope {
     plugin: Arc<dyn Pluginable>,
-    /// Specifiers that libraries leave for the bundle's plugins to provide.
-    imports: Arc<BTreeSet<String>>,
+    used: PluginUse,
+    host: Arc<Host>,
 }
 
 const BUNDLE_HOOKS: HookUsage = HookUsage::ResolveId
@@ -101,7 +146,8 @@ impl Plugin for BundleScope {
     }
 
     fn register_hook_usage(&self) -> HookUsage {
-        self.plugin.call_hook_usage() & BUNDLE_HOOKS
+        let usage = self.plugin.call_hook_usage() & BUNDLE_HOOKS;
+        if usage.contains(HookUsage::ResolveId) { usage | HookUsage::Load } else { usage }
     }
 
     async fn resolve_id(
@@ -109,17 +155,35 @@ impl Plugin for BundleScope {
         ctx: &PluginContext,
         args: &HookResolveIdArgs<'_>,
     ) -> HookResolveIdReturn {
-        let from_bundle_module = args
-            .importer
-            .is_some_and(|importer| importer.starts_with('\0') && !importer.starts_with(VIRTUAL));
-        if !from_bundle_module && !self.imports.contains(args.specifier) {
+        let is_allowed = self.used.claims(args.specifier)
+            && args.importer.is_some_and(|id| self.host.allows_bundle_import(id, args.specifier));
+        if !is_allowed {
             return Ok(None);
         }
-        self.plugin.call_resolve_id(ctx, args).await
+        let resolved = self.plugin.call_resolve_id(ctx, args).await?;
+        if let Some(HookResolveIdOutput { id, external: None | Some(Bool(false)), .. }) = &resolved
+        {
+            self.host.add_virtual_module(id, &self.used.name)?;
+        }
+        Ok(resolved)
+    }
+
+    fn resolve_id_meta(&self) -> Option<PluginHookMeta> {
+        self.plugin.call_resolve_id_meta()
     }
 
     async fn load(&self, ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
-        self.plugin.call_load(ctx, args).await
+        if self.host.virtual_module_owner(args.id).as_ref() != Some(&self.used.name) {
+            return Ok(None);
+        }
+        // Without this, Rolldown would look for a file called like the module.
+        let loaded = self.plugin.call_load(ctx, args).await?;
+        ensure!(loaded.is_some(), "plugin `{}` did not load `{}`", self.used.name, args.id);
+        Ok(loaded)
+    }
+
+    fn load_meta(&self) -> Option<PluginHookMeta> {
+        self.plugin.call_load_meta()
     }
 
     async fn render_chunk(
@@ -128,6 +192,10 @@ impl Plugin for BundleScope {
         args: &HookRenderChunkArgs<'_>,
     ) -> HookRenderChunkReturn {
         self.plugin.call_render_chunk(ctx, args).await
+    }
+
+    fn render_chunk_meta(&self) -> Option<PluginHookMeta> {
+        self.plugin.call_render_chunk_meta()
     }
 
     async fn generate_bundle(
@@ -144,11 +212,27 @@ impl Plugin for BundleScope {
         self.plugin.call_generate_bundle(ctx, &mut args).await
     }
 
+    fn generate_bundle_meta(&self) -> Option<PluginHookMeta> {
+        self.plugin.call_generate_bundle_meta()
+    }
+
     async fn banner(&self, ctx: &PluginContext, args: &HookAddonArgs) -> HookInjectionOutputReturn {
-        self.plugin.call_banner(ctx, args).await
+        let banner = self.plugin.call_banner(ctx, args).await?;
+        self.host.add_to_chunk(&args.chunk.filename, banner, |added| &mut added.banner);
+        Ok(None)
+    }
+
+    fn banner_meta(&self) -> Option<PluginHookMeta> {
+        self.plugin.call_banner_meta()
     }
 
     async fn footer(&self, ctx: &PluginContext, args: &HookAddonArgs) -> HookInjectionOutputReturn {
-        self.plugin.call_footer(ctx, args).await
+        let footer = self.plugin.call_footer(ctx, args).await?;
+        self.host.add_to_chunk(&args.chunk.filename, footer, |added| &mut added.footer);
+        Ok(None)
+    }
+
+    fn footer_meta(&self) -> Option<PluginHookMeta> {
+        self.plugin.call_footer_meta()
     }
 }

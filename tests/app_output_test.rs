@@ -24,8 +24,8 @@ fn bundle_html_plugin_loads_script_and_stylesheet() {
     // Arrange: the configured title, and a tag for each output.
     let tags = [
         r#"<title>rules-rolldown example</title>"#,
-        r#"<script type="module" src="./app.mjs"></script>"#,
-        r#"<link rel="stylesheet" href="./app.css">"#,
+        r#"<script type="module" src="/app.mjs"></script>"#,
+        r#"<link rel="stylesheet" href="/app.css">"#,
     ];
 
     // Act: read the page.
@@ -61,6 +61,18 @@ fn bundle_messages_plugin_translates_labels() {
 
     // Assert: the translation was linked in.
     assert!(script.contains(translation));
+}
+
+#[test]
+fn bundle_banner_plugin_starts_script() {
+    // Arrange: the text of the banner.
+    let banner = "/* rules-rolldown example, MIT license */";
+
+    // Act: read the script.
+    let script = read("app.mjs");
+
+    // Assert: it comes first, as banners are added after minifying.
+    assert!(script.starts_with(banner));
 }
 
 #[test]

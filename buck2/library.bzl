@@ -1,69 +1,47 @@
 """The Buck2 `rolldown_lib` rule."""
 
-load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "TsConfigInfo", "label_id", "owned_path", "unique_artifact_map")
+load("//buck2:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos", "plugin_uses", "select_runner")
+load("//buck2:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "TsConfigInfo", "label_id", "linkable", "owned_path", "unique_artifact_map")
 load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load(
     "//starlark:core.bzl",
     "MODES",
     "PLATFORMS",
-    "bind_plugin_inputs",
     "check_options",
     "check_spec",
     "compile_spec",
     "emit_options",
     "library_spec",
-    "lower_plugins",
+    "plugin_tsconfig",
     "surface",
     "typecheck_spec",
 )
-
-PLUGIN_ATTRS = {
-    "plugins": attrs.string(default = "[]"),
-    "plugin_inputs": attrs.list(attrs.source(), default = []),
-    "plugin_input_keys": attrs.list(attrs.string(), default = []),
-}
-
-# Parallel attribute set (`bundle_plugins`, `bundle_plugin_inputs`, `bundle_plugin_input_keys`)
-# for rules like `rolldown_test` that compile own sources and also link a bundle.
-BUNDLE_PLUGIN_ATTRS = {"bundle_" + name: value for name, value in PLUGIN_ATTRS.items()}
 
 # Attributes of rules that type-check their sources.
 TYPECHECK_ATTRS = {
     "tsconfig": attrs.option(attrs.dep(providers = [TsConfigInfo]), default = None),
     "typecheck": attrs.option(attrs.bool(), default = None),
-    "types": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
+    "types": attrs.list(attrs.dep(providers = [NpmPackageInfo, RolldownInfo]), default = []),
 }
 
-def plugin_kwargs(plugins, prefix = ""):
-    """Attributes for `PLUGIN_ATTRS`, or for `BUNDLE_PLUGIN_ATTRS` with the prefix `bundle_`."""
-    lowered = lower_plugins(plugins)
-    return {
-        prefix + "plugins": json.encode(lowered.uses),
-        prefix + "plugin_inputs": lowered.input_labels,
-        prefix + "plugin_input_keys": lowered.input_keys,
-    }
+def merge_runtime_deps(deps, plugins):
+    """`deps` and the packages that the output of `plugins` imports, each target once."""
+    runtime_deps = [dep for plugin in plugins for dep in plugin.runtime_deps]
+    return {dep.label: dep for dep in deps + runtime_deps}.values()
 
-def bound_plugins(ctx, prefix = ""):
-    """Plugin uses with their input file artifacts filled in.
-
-    Pass `prefix = "bundle_"` on rules that separate source-level and bundle-level plugins.
-    """
-    return bind_plugin_inputs(
-        json.decode(getattr(ctx.attrs, prefix + "plugins")),
-        getattr(ctx.attrs, prefix + "plugin_input_keys"),
-        getattr(ctx.attrs, prefix + "plugin_inputs"),
-    )
-
-def tsconfig_options(ctx):
-    """Options of the rule's own `tsconfig`, or else of the toolchain's default."""
+def tsconfig_options(ctx, plugins):
+    """Options of the rule's own `tsconfig`, or else of its plugins, or else of the toolchain."""
     if ctx.attrs.tsconfig:
         return ctx.attrs.tsconfig[TsConfigInfo].options
-    default = ctx.attrs._toolchain[RolldownToolchainInfo].default_tsconfig
-    return default.options if default else {}
+    provided, error = plugin_tsconfig(plugins)
+    if error:
+        fail("%s: %s" % (label_id(ctx.label), error))
+    tsconfig = provided or ctx.attrs._toolchain[RolldownToolchainInfo].default_tsconfig
+    return tsconfig.options if tsconfig else {}
 
-def library_info(ctx, spec, deps, compiled = {}, types = []):
+def library_info(ctx, spec, deps, plugins = [], compiled = {}, types = []):
     """Provider for a library, given its spec and `{mode: compiled directory}`."""
-    library = struct(spec = spec, compiled = compiled)
+    library = linkable(spec, compiled, has_custom_plugins(plugins))
     return RolldownInfo(
         id = spec["id"],
         name = spec["name"],
@@ -93,7 +71,12 @@ def library_source_paths(owner, field, srcs, pairs):
 
 def _rolldown_lib_impl(ctx):
     side_effects = ctx.attrs.side_effects
-    tsconfig = tsconfig_options(ctx)
+    plugins = plugin_infos(ctx)
+    tsconfig = tsconfig_options(ctx, plugins)
+    deps = merge_runtime_deps(ctx.attrs.deps, plugins)
+    # The plugin decides whether its packages are imported, but unused deps of the rule itself fail.
+    own_deps = [dep.label for dep in ctx.attrs.deps]
+    keep_deps = ctx.attrs.keep_deps + [dep for dep in deps if dep.label not in own_deps]
     owner = label_id(ctx.label)
     srcs, error = unique_artifact_map(
         owner,
@@ -126,22 +109,23 @@ def _rolldown_lib_impl(ctx):
         name = ctx.attrs.module_name,
         srcs = srcs,
         exports = {subpath: export_paths[index] for index, (subpath, _) in enumerate(export_items)},
-        deps = [dep[RolldownInfo] for dep in ctx.attrs.deps],
+        deps = [dep[RolldownInfo] for dep in deps],
         types = [package[RolldownInfo] for package in ctx.attrs.types],
         define = ctx.attrs.define,
         tsconfig = emit_options(tsconfig),
         module_types = ctx.attrs.module_types,
         side_effects = side_effect_paths,
         platforms = ctx.attrs.platforms,
-        plugins = bound_plugins(ctx),
+        plugins = plugin_uses(ctx, "lib", plugins),
         bundle_imports = ctx.attrs.bundle_imports,
-        keep_deps = [dep[RolldownInfo].id for dep in ctx.attrs.keep_deps],
+        keep_deps = [dep[RolldownInfo].id for dep in keep_deps],
     )
-    compiled = _compile(ctx, spec) if ctx.attrs.prebundle else {}
-    info = library_info(ctx, spec, ctx.attrs.deps, compiled, types = ctx.attrs.types)
+    runner = select_runner(ctx, has_custom_plugins(plugins))
+    compiled = _compile(ctx, runner, spec) if ctx.attrs.prebundle else {}
+    info = library_info(ctx, spec, deps, plugins, compiled, types = ctx.attrs.types)
     # Validation actions run when a library is built without blocking downstream compilation.
-    validations = [ValidationSpec(name = "imports", validation_result = _check(ctx, spec))]
-    validations += typecheck_validations(ctx, info, tsconfig, ctx.attrs.platforms)
+    validations = [ValidationSpec(name = "imports", validation_result = _check(ctx, runner, spec, deps))]
+    validations += typecheck_validations(ctx, info, tsconfig, ctx.attrs.platforms, plugins)
     return [
         DefaultInfo(default_outputs = compiled.values() or ctx.attrs.srcs),
         ValidationInfo(validations = validations),
@@ -152,14 +136,14 @@ def unique_surfaces(pairs):
     """Deduplicates `(id, surface)` pairs by canonical `RolldownInfo.id` (for alias labels)."""
     return {id: surface for id, surface in pairs}.values()
 
-def _check(ctx, spec):
+def _check(ctx, runner, spec, deps):
     """Checks imports against the deps' names and exports; their files are not inputs."""
-    surfaces = unique_surfaces([(dep[RolldownInfo].id, dep[RolldownInfo].surface) for dep in ctx.attrs.deps])
+    surfaces = unique_surfaces([(dep[RolldownInfo].id, dep[RolldownInfo].surface) for dep in deps])
     check = check_spec(spec, surfaces)
     result = ctx.actions.declare_output("checked.json", has_content_based_path = True)
     ctx.actions.run(
         cmd_args(
-            ctx.attrs._toolchain[RolldownToolchainInfo].runner,
+            runner,
             "check",
             "--spec",
             ctx.actions.write_json("check.json", check, with_inputs = True),
@@ -170,20 +154,33 @@ def _check(ctx, spec):
     )
     return result
 
-def typecheck_validations(ctx, info, tsconfig, platforms, associates = []):
+def typecheck_validations(ctx, info, tsconfig, platforms, plugins, associates = []):
     """Validation of the library's types, unless the rule or the toolchain turned it off.
 
-    Unlike the import check, this reads dependencies, because types come from their code.
+    Unlike the import check, this reads dependencies, because types come from their code. Of
+    `plugins` it reads only the typings, which dependents do not see.
     """
     toolchain = ctx.attrs._toolchain[RolldownToolchainInfo]
     enabled = toolchain.default_typecheck if ctx.attrs.typecheck == None else ctx.attrs.typecheck
     if not enabled:
         return []
+    typings, error = unique_artifact_map(
+        info.id,
+        "typings",
+        [
+            (".plugins/%s/%s" % (plugin.plugin_name, typing.short_path), typing)
+            for plugin in plugins
+            for typing in plugin.typings
+        ],
+    )
+    if error:
+        fail(error)
     spec = typecheck_spec(
         library = info.id,
         libraries = [library.spec for library in info.typed_libraries.traverse()],
         options = check_options(tsconfig, platforms),
         associates = associates,
+        typings = typings,
     )
     result = ctx.actions.declare_output("typechecked.json", has_content_based_path = True)
     ctx.actions.run(
@@ -200,7 +197,7 @@ def typecheck_validations(ctx, info, tsconfig, platforms, associates = []):
     )
     return [ValidationSpec(name = "types", validation_result = result)]
 
-def _compile(ctx, spec):
+def _compile(ctx, runner, spec):
     """Declares one action per mode; a build only runs the ones it needs."""
     spec_file = ctx.actions.write_json("compile.json", compile_spec(spec), with_inputs = True)
     compiled = {}
@@ -208,7 +205,7 @@ def _compile(ctx, spec):
         out = ctx.actions.declare_output(mode, dir = True, has_content_based_path = True)
         ctx.actions.run(
             cmd_args(
-                ctx.attrs._toolchain[RolldownToolchainInfo].runner,
+                runner,
                 "compile",
                 "--spec",
                 spec_file,
@@ -241,26 +238,22 @@ _rolldown_lib = rule(
     },
 )
 
-def rolldown_lib(name, srcs, plugins = [], **kwargs):
+def rolldown_lib(name, srcs, **kwargs):
     """Declares TypeScript, JavaScript, CSS, and assets that are imported together.
 
     Args:
       name: Target name.
       srcs: Every file the library owns, including stylesheets and assets.
-      plugins: `plugin(...)` uses that change this library's own files.
-      **kwargs: `tsconfig` (a `tsconfig` target) and `typecheck` (whether type errors fail the
-        build), which default to the toolchain's, `deps`, `types` (packages that only provide
-        types, such as `@types/react`),
-        `keep_deps` (deps that may be unused), `module_name` (bare import name),
-        `exports` (subpath to file; all files are public without it), `prebundle` (compile and
-        cache this library on its own), `define`, `module_types` (extension to `code`, `css`,
-        `json`, `text`, `dataurl`, or `url`), `side_effects` (files that must run when imported;
-        by default each module is analyzed), `platforms` (`browser`, `node`, or `neutral`; all by
-        default), `bundle_imports` (specifiers that the
-        bundle's plugins provide), and common attributes.
+      **kwargs: `plugins` (`rolldown_plugin` targets that change this library's own files), `runner`
+        (a `rolldown_runner` to use instead of the toolchain's), `tsconfig` (a `tsconfig` target,
+        which defaults to that of the plugins and then of the toolchain), `typecheck` (whether type
+        errors fail the build, which defaults to the toolchain's), `deps`, `types` (packages that
+        only provide types, such as `@types/react`), `keep_deps` (deps that may be unused),
+        `module_name` (bare import name), `exports` (subpath to file; all files are public without
+        it), `prebundle` (compile and cache this library on its own), `define`, `module_types`
+        (extension to `code`, `css`, `json`, `text`, `dataurl`, or `url`), `side_effects` (files
+        that must run when imported; by default each module is analyzed), `platforms` (`browser`,
+        `node`, or `neutral`; all by default), `bundle_imports` (specifiers that the bundle's
+        plugins provide), and common attributes.
     """
-    _rolldown_lib(
-        name = name,
-        srcs = srcs,
-        **(plugin_kwargs(plugins) | kwargs)
-    )
+    _rolldown_lib(name = name, srcs = srcs, **kwargs)

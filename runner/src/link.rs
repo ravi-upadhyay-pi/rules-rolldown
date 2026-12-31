@@ -7,7 +7,9 @@
 
 use crate::compile::{Compiled, CompiledModule, Content, compile_code, load_or_compile};
 use crate::css::{self, CssHost};
-use crate::manifest::{Bundle, Entry, Format, Library, Loader, Mode, Platform, write_file};
+use crate::manifest::{
+    Bundle, Entry, Format, Library, Loader, Mode, Platform, matches_virtual, write_file,
+};
 use crate::npm::{NpmModule, NpmResolver, NpmTarget};
 use crate::plugin::{Collected, Module, Registry};
 use crate::plugins::{VIRTUAL, bundle_plugins};
@@ -20,18 +22,19 @@ use base64::prelude::BASE64_STANDARD;
 use nodejs_built_in_modules::is_nodejs_builtin_module;
 use rayon::prelude::*;
 use rolldown::{
-    Bundler, BundlerOptions, BundlerTransformOptions, CodeSplittingMode, Either, InputItem,
-    OutputFormat, RawMinifyOptions, ResolveOptions, SourceMapType,
+    AddonOutputOption, Bundler, BundlerOptions, BundlerTransformOptions, CodeSplittingMode, Either,
+    InputItem, OutputFormat, RawMinifyOptions, ResolveOptions, SourceMapType,
 };
 use rolldown_common::side_effects::HookSideEffects;
 use rolldown_common::{
-    EmittedAsset, ImportKind, ModuleType, Output, OutputAsset, ResolvedExternal, StrOrBytes,
+    EmittedAsset, ImportKind, ModuleType, Output, OutputAsset, RUNTIME_MODULE_KEY,
+    ResolvedExternal, StrOrBytes,
 };
 use rolldown_error::{BuildDiagnostic, DiagnosticOptions, EventKind};
 use rolldown_plugin::{
     HookGenerateBundleArgs, HookLoadArgs, HookLoadOutput, HookLoadReturn, HookNoopReturn,
     HookResolveIdArgs, HookResolveIdOutput, HookResolveIdReturn, HookUsage, Plugin, PluginContext,
-    Pluginable, SharedLoadPluginContext,
+    PluginHookMeta, PluginOrder, Pluginable, SharedLoadPluginContext,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -41,6 +44,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::runtime::Runtime;
 
 const IGNORED: &str = "\0ignored";
+/// Among plugins with the same order the host is first, as it is listed first.
+const BEFORE_BUNDLE_PLUGINS: PluginHookMeta = PluginHookMeta { order: Some(PluginOrder::Pre) };
 
 /// Links `bundle` and returns its output files. Paths in the manifest are relative to `root`.
 pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Vec<Output>> {
@@ -48,10 +53,15 @@ pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Vec<Out
     let input = host.entries(bundle)?;
     let collected = collect(&host);
     let mut plugins: Vec<Arc<dyn Pluginable>> = vec![Arc::clone(&host) as Arc<dyn Pluginable>];
-    plugins.extend(bundle_plugins(registry, bundle, collected)?);
+    plugins.extend(bundle_plugins(registry, bundle, collected, &host)?);
+    plugins.push(Arc::new(DenyFallback { host: Arc::clone(&host) }));
     let describe =
         |errors: &[BuildDiagnostic]| anyhow!("{}: {}", bundle.label, render(errors, root));
-    let options = options(root, bundle, input);
+    let options = BundlerOptions {
+        post_banner: Some(chunk_text(&host, |added| added.banner)),
+        post_footer: Some(chunk_text(&host, |added| added.footer)),
+        ..options(root, bundle, input)
+    };
     let output = Runtime::new()?.block_on(async {
         Bundler::with_plugins(options, plugins)
             .map_err(|errors| describe(&errors))?
@@ -65,6 +75,11 @@ pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Vec<Out
         .collect();
     ensure!(unresolved.is_empty(), describe(&unresolved));
     host.check_peers().with_context(|| bundle.label.clone())?;
+    let mut names = HashSet::new();
+    for output in &output.assets {
+        let name = output.filename();
+        ensure!(names.insert(name), "{}: two outputs are called {name}", bundle.label);
+    }
     Ok(output.assets)
 }
 
@@ -189,7 +204,7 @@ enum Owner<'a> {
 
 /// The Rolldown plugin that resolves and loads every module of the graph.
 #[derive(Debug)]
-struct Host {
+pub(crate) struct Host {
     root: PathBuf,
     graph: Graph,
     /// Same order as `graph.libraries`.
@@ -203,6 +218,27 @@ struct Host {
     allow_node_builtins: bool,
     /// npm packages with at least one loaded module.
     loaded_packages: Mutex<BTreeSet<usize>>,
+    /// Id of each module that a bundle plugin provides to the name of that plugin.
+    virtual_modules: Mutex<HashMap<String, String>>,
+    /// Chunk name to what bundle plugins add to it.
+    added: Mutex<HashMap<ArcStr, Added>>,
+}
+
+/// Text around a chunk. Rolldown minifies the banners and footers of plugins, which removes
+/// comments, so the host collects them and passes them on as text to add afterwards.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Added {
+    pub banner: Option<String>,
+    pub footer: Option<String>,
+}
+
+fn chunk_text(host: &Arc<Host>, select: fn(Added) -> Option<String>) -> AddonOutputOption {
+    let host = Arc::clone(host);
+    AddonOutputOption::Fn(Arc::new(move |chunk| {
+        let added = host.added.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = added.get(&chunk.filename).cloned().and_then(select);
+        Box::pin(async { Ok(text) })
+    }))
 }
 
 impl Host {
@@ -242,6 +278,8 @@ impl Host {
             minify: bundle.minify,
             allow_node_builtins: bundle.allow_node_builtins,
             loaded_packages: Mutex::default(),
+            virtual_modules: Mutex::default(),
+            added: Mutex::default(),
         })
     }
 
@@ -279,6 +317,52 @@ impl Host {
         }
         let path = path.strip_prefix(&self.root).ok()?.to_str()?;
         Some(Owner::Library(self.graph.owner(path)?, path))
+    }
+
+    /// Whether bundle plugins may answer the import of `specifier` by the module `importer`: only if
+    /// its library expects that, or if a bundle plugin provides the module itself.
+    pub(crate) fn allows_bundle_import(&self, importer: &str, specifier: &str) -> bool {
+        match self.owner(importer) {
+            Some(Owner::Library(library, _)) => {
+                matches_virtual(&self.graph.libraries[library].bundle_imports, specifier)
+            }
+            Some(Owner::Package(_)) => false,
+            None => self.virtual_module_owner(importer).is_some(),
+        }
+    }
+
+    /// Records that `plugin` provides the module `id`, which nothing else may provide.
+    pub(crate) fn add_virtual_module(&self, id: &str, plugin: &str) -> Result<()> {
+        ensure!(
+            self.owner(id).is_none() && id != IGNORED,
+            "plugin `{plugin}` resolved an import to {id}, which it does not own"
+        );
+        let mut modules = self.virtual_modules.lock().unwrap_or_else(PoisonError::into_inner);
+        let owner = modules.entry(id.into()).or_insert_with(|| plugin.into());
+        ensure!(owner == plugin, "plugins `{owner}` and `{plugin}` both provide `{id}`");
+        Ok(())
+    }
+
+    /// Adds `text` to what plugins that ran before put in the same place of a chunk.
+    pub(crate) fn add_to_chunk(
+        &self,
+        chunk: &ArcStr,
+        text: Option<String>,
+        place: fn(&mut Added) -> &mut Option<String>,
+    ) {
+        let Some(text) = text else {
+            return;
+        };
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        let place = place(added.entry(chunk.clone()).or_default());
+        *place =
+            Some(place.take().map_or_else(|| text.clone(), |before| format!("{before}\n{text}")));
+    }
+
+    /// Name of the bundle plugin that provides the module `id`.
+    pub(crate) fn virtual_module_owner(&self, id: &str) -> Option<String> {
+        let modules = self.virtual_modules.lock().unwrap_or_else(PoisonError::into_inner);
+        modules.get(id).cloned()
     }
 
     fn resolve(
@@ -319,9 +403,7 @@ impl Host {
             );
             return Ok(Some(external(specifier)));
         }
-        if is_runtime_helper(specifier)
-            || library.bundle_imports.iter().any(|item| item == specifier)
-        {
+        if is_runtime_helper(specifier) || matches_virtual(&library.bundle_imports, specifier) {
             return Ok(None);
         }
         let target = self
@@ -472,18 +554,16 @@ impl Host {
 fn read_package_module(path: &str, mode: Mode) -> Result<CompiledModule> {
     let loader = Loader::for_path(path);
     if loader == Loader::Url {
-        return Ok(CompiledModule { loader, content: Content::File(PathBuf::from(path)) });
+        let content = Content::File(PathBuf::from(path));
+        return Ok(CompiledModule { loader, content, imports: None });
     }
     let code = fs::read(path).with_context(|| format!("reading {path}"))?;
     let code = String::from_utf8_lossy(&code).into_owned();
-    let (code, map) = match loader {
-        Loader::Code => {
-            let module = Module { path: path.to_string(), code };
-            compile_code(&EmitOptions::default(), &BTreeMap::new(), mode, &module)?
-        }
-        _ => (code, None),
-    };
-    Ok(CompiledModule { loader, content: Content::Text(code, map) })
+    if loader != Loader::Code {
+        return Ok(CompiledModule { loader, content: Content::Text(code, None), imports: None });
+    }
+    let module = Module { path: path.to_string(), code };
+    compile_code(&EmitOptions::default(), &BTreeMap::new(), mode, module)
 }
 
 fn unresolved(library: &Library, path: &str, specifier: &str) -> String {
@@ -589,10 +669,17 @@ impl Plugin for Host {
             Some(importer) => self.resolve(importer, args.specifier, args.kind),
             // Entries are ids produced by `entries`.
             None => {
+                if !args.is_entry {
+                    return Ok(None);
+                }
                 let is_known = self.owner(args.specifier).is_some();
                 Ok(is_known.then(|| HookResolveIdOutput::from_id(args.specifier)))
             }
         }
+    }
+
+    fn resolve_id_meta(&self) -> Option<PluginHookMeta> {
+        Some(BEFORE_BUNDLE_PLUGINS)
     }
 
     async fn load(&self, ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
@@ -604,6 +691,13 @@ impl Plugin for Host {
             }));
         }
         let Some(module) = self.module(args.id)? else {
+            // Rolldown reads modules that no plugin loads from disk.
+            let is_file = Path::new(args.id).is_absolute();
+            ensure!(
+                !is_file || self.virtual_module_owner(args.id).is_some(),
+                "{} is not a file of any library or package in the bundle",
+                args.id
+            );
             return Ok(None);
         };
         let (code, module_type, map) = match (&module.content, module.loader) {
@@ -635,6 +729,10 @@ impl Plugin for Host {
         }))
     }
 
+    fn load_meta(&self) -> Option<PluginHookMeta> {
+        Some(BEFORE_BUNDLE_PLUGINS)
+    }
+
     async fn generate_bundle(
         &self,
         ctx: &PluginContext,
@@ -661,6 +759,55 @@ impl Plugin for Host {
         // Added directly rather than emitted, so later plugins see them.
         args.bundle.extend(stylesheets);
         Ok(())
+    }
+
+    fn generate_bundle_meta(&self) -> Option<PluginHookMeta> {
+        Some(BEFORE_BUNDLE_PLUGINS)
+    }
+}
+
+/// Blocks Rolldown's filesystem fallback when no plugin resolves an unowned or importerless lookup.
+#[derive(Debug)]
+struct DenyFallback {
+    host: Arc<Host>,
+}
+
+impl Plugin for DenyFallback {
+    fn name(&self) -> Cow<'static, str> {
+        "rules-rolldown:deny-fallback".into()
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId
+    }
+
+    async fn resolve_id(
+        &self,
+        _ctx: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        if is_runtime_helper(args.specifier) {
+            return Ok(None);
+        }
+        match args.importer {
+            None => bail!("cannot resolve `{}`", args.specifier),
+            Some(importer)
+                if importer == RUNTIME_MODULE_KEY
+                    && self.host.virtual_module_owner(importer).is_none()
+                    && is_nodejs_builtin_module(args.specifier)
+                    && (self.host.platform == Platform::Node || self.host.allow_node_builtins) =>
+            {
+                Ok(None)
+            }
+            Some(importer) if matches!(self.host.owner(importer), Some(Owner::Package(_))) => {
+                Ok(None)
+            }
+            Some(importer) => bail!("{importer}: cannot resolve `{}`", args.specifier),
+        }
+    }
+
+    fn resolve_id_meta(&self) -> Option<PluginHookMeta> {
+        Some(PluginHookMeta { order: Some(PluginOrder::Post) })
     }
 }
 

@@ -1,7 +1,8 @@
-"""Load-time tests for `//buck2:providers.bzl` and `//buck2:library.bzl` helpers."""
+"""Load-time tests for `//buck2:providers.bzl` and `//buck2:runner.bzl` plugin validation."""
 
 load("//buck2:library.bzl", "library_source_paths", "unique_surfaces")
 load("//buck2:providers.bzl", "owned_path", "unique_artifact_map")
+load("//buck2:runner.bzl", "runner_plugins_error")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_provider_helpers():
@@ -10,6 +11,7 @@ def check_provider_helpers():
     _unique_artifact_map_rejects_duplicate_paths()
     _library_source_paths_requires_matching_srcs_artifact()
     _dep_surfaces_dedupes_alias_labels_by_id()
+    _runner_plugins_error_rejects_builtin_and_missing_rust_lib()
 
 def _owned_path_scopes_by_cell_and_package():
     artifact = struct(short_path = "button.tsx")
@@ -19,6 +21,21 @@ def _owned_path_scopes_by_cell_and_package():
     assert_eq("cell_a/ui/button.tsx", owned_path(cell_a, artifact))
     assert_eq("cell_b/ui/button.tsx", owned_path(cell_b, artifact))
     assert_eq("cell_a/button.tsx", owned_path(root_pkg, artifact))
+
+def _runner_plugins_error_rejects_builtin_and_missing_rust_lib():
+    custom = struct(plugin_name = "custom", builtin = False, rust_lib = "app//:custom_lib")
+    builtin = struct(plugin_name = "html", builtin = True, rust_lib = None)
+    unlinked = struct(plugin_name = "ghost", builtin = False, rust_lib = None)
+    assert_eq(None, runner_plugins_error([]))
+    assert_eq(None, runner_plugins_error([custom]))
+    assert_eq(
+        "built-in plugin `html` is already in every runner; remove it from `plugins`",
+        runner_plugins_error([custom, builtin]),
+    )
+    assert_eq(
+        "plugin `ghost` has no Rust library to link",
+        runner_plugins_error([unlinked]),
+    )
 
 def _unique_artifact_map_rejects_duplicate_paths():
     mapped, error = unique_artifact_map("//pkg:a", "srcs", [("a.ts", "f1"), ("b.ts", "f2")])

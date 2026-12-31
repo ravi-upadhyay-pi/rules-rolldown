@@ -1,6 +1,7 @@
 """Buck2 toolchain for resolving the Rolldown runner, type checker, and Node.js runtime across a repository."""
 
 load("//buck2:providers.bzl", "TsConfigInfo")
+load("//buck2:runner.bzl", "rolldown_runner")
 
 RolldownToolchainInfo = provider(
     doc = "Resolved Rolldown runner, type checker, Node.js runtime, and defaults for libraries and tests.",
@@ -8,7 +9,10 @@ RolldownToolchainInfo = provider(
         "default_tsconfig",
         "default_typecheck",
         "node",
+        # Contains the workspace's own plugins.
         "runner",
+        # Contains only the built-in plugins, so it stays the same when the others change.
+        "stock_runner",
         "typechecker",
     ],
 )
@@ -52,13 +56,15 @@ def _resolve_node(dep_attr, path_attr):
 
 def _rolldown_toolchain_impl(ctx):
     default_tsconfig = ctx.attrs.default_tsconfig
+    stock_runner = ctx.attrs.stock_runner
     return [
         DefaultInfo(),
         RolldownToolchainInfo(
             default_tsconfig = default_tsconfig[TsConfigInfo] if default_tsconfig else None,
             default_typecheck = ctx.attrs.default_typecheck,
             node = _resolve_node(ctx.attrs.node, ctx.attrs.node_path),
-            runner = ctx.attrs.runner[RunInfo],
+            runner = (ctx.attrs.runner or stock_runner)[RunInfo],
+            stock_runner = stock_runner[RunInfo],
             typechecker = ctx.attrs.typechecker[RunInfo],
         ),
     ]
@@ -71,7 +77,8 @@ _rolldown_toolchain = rule(
         "default_typecheck": attrs.bool(default = True),
         "node": attrs.option(attrs.exec_dep(providers = [RunInfo]), default = None),
         "node_path": attrs.string(default = ""),
-        "runner": attrs.exec_dep(providers = [RunInfo]),
+        "runner": attrs.option(attrs.exec_dep(providers = [RunInfo]), default = None),
+        "stock_runner": attrs.exec_dep(providers = [RunInfo], default = "//cli:rolldown-runner"),
         # Default to the embedded type checker so custom plugin toolchains inherit it automatically.
         # Buck2 builds exec deps lazily: the type checker only compiles when something is checked.
         "typechecker": attrs.exec_dep(
@@ -82,12 +89,26 @@ _rolldown_toolchain = rule(
     is_toolchain_rule = True,
 )
 
-def rolldown_toolchain(name, runner, node = None, node_path = None, **kwargs):
-    """Declares a Rolldown toolchain, falling back to `[rolldown] node` when neither node arg is set.
+def rolldown_toolchain(name, plugins = [], runner = None, node = None, node_path = None, **kwargs):
+    """Declares the programs and defaults that the rules of a workspace use.
 
-    `default_tsconfig` and `default_typecheck` (true unless set) apply to libraries and tests that
-    do not set `tsconfig` or `typecheck` themselves.
+    Targets without custom plugins use the stock runner, so they stay cached when a plugin changes.
+
+    Args:
+      name: Target name.
+      plugins: `rolldown_plugin` targets to link into a runner called `<name>_runner`.
+      runner: `rolldown_runner` to use instead of `plugins`.
+      node: Runnable Node.js target; `[rolldown] node` when neither this nor `node_path` is set.
+      node_path: Node.js command or path.
+      **kwargs: `default_tsconfig` and `default_typecheck` (true unless set) for libraries and tests
+        that do not set `tsconfig` or `typecheck` themselves, `stock_runner` (a runner with only the
+        built-in plugins), `typechecker`, and common attributes.
     """
+    if plugins and runner:
+        fail("rolldown_toolchain: specify at most one of `plugins` and `runner`")
+    if plugins:
+        rolldown_runner(name = name + "_runner", plugins = plugins)
+        runner = ":%s_runner" % name
     if node != None and node_path != None:
         fail("rolldown_toolchain: specify at most one of `node` and `node_path`")
     if node != None:
