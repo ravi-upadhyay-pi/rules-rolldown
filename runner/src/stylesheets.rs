@@ -131,6 +131,9 @@ impl Host {
 
     fn write_styles(&self, ctx: &PluginContext, plan: &Plan) -> Result<StyleFiles> {
         let mut written = StyleFiles::default();
+        if self.omits_css {
+            return Ok(written);
+        }
         let mut paths = Vec::new();
         let mut by_path = HashMap::new();
         let mut single = BTreeSet::new();

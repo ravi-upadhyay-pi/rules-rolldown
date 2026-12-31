@@ -5,7 +5,6 @@ use anyhow::Result;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 pub struct Request {
@@ -14,12 +13,11 @@ pub struct Request {
     pub body: String,
 }
 
-/// Calls `respond` for one request at a time; `None` becomes a 404.
+/// Calls `respond` for every request, several at once; `None` becomes a 404.
 pub fn serve(
     listener: &TcpListener,
-    respond: impl FnMut(&Request) -> Option<Vec<u8>> + Send,
+    respond: impl Fn(&Request) -> Option<Vec<u8>> + Sync,
 ) -> Result<()> {
-    let respond = Mutex::new(respond);
     thread::scope(|scope| {
         for stream in listener.incoming() {
             let stream = stream?;
@@ -31,10 +29,7 @@ pub fn serve(
     })
 }
 
-fn answer(
-    mut stream: TcpStream,
-    respond: &Mutex<impl FnMut(&Request) -> Option<Vec<u8>>>,
-) -> Result<()> {
+fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Option<Vec<u8>>) -> Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -59,11 +54,10 @@ fn answer(
     let mut body = String::new();
     reader.take(length).read_to_string(&mut body)?;
     let request = Request { path, body };
-    let (mut status, content) =
-        match respond.lock().unwrap_or_else(PoisonError::into_inner)(&request) {
-            Some(content) => ("200 OK", content),
-            None => ("404 Not Found", b"not found\n".to_vec()),
-        };
+    let (mut status, content) = match respond(&request) {
+        Some(content) => ("200 OK", content),
+        None => ("404 Not Found", b"not found\n".to_vec()),
+    };
     let mut body = content.as_slice();
     let mut content_range = String::new();
     // Media players ask for parts of a file, and only allow seeking if they get them.

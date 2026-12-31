@@ -124,7 +124,7 @@ def _rolldown_lib_impl(ctx):
     compiled = _compile(ctx, runner, spec) if ctx.attrs.prebundle else {}
     info = library_info(ctx, spec, deps, plugins, compiled, types = ctx.attrs.types)
     # Validation actions run when a library is built without blocking downstream compilation.
-    validations = [ValidationSpec(name = "imports", validation_result = _check(ctx, runner, spec, deps))]
+    validations = [imports_validation(ctx, runner, spec, deps)]
     validations += typecheck_validations(ctx, info, tsconfig, ctx.attrs.platforms, plugins)
     return [
         DefaultInfo(default_outputs = compiled.values() or ctx.attrs.srcs),
@@ -136,10 +136,10 @@ def unique_surfaces(pairs):
     """Deduplicates `(id, surface)` pairs by canonical `RolldownInfo.id` (for alias labels)."""
     return {id: surface for id, surface in pairs}.values()
 
-def _check(ctx, runner, spec, deps):
-    """Checks imports against the deps' names and exports; their files are not inputs."""
+def imports_validation(ctx, runner, spec, deps, **kwargs):
+    """Validation of imports against the deps' names and exports; their files are not inputs."""
     surfaces = unique_surfaces([(dep[RolldownInfo].id, dep[RolldownInfo].surface) for dep in deps])
-    check = check_spec(spec, surfaces)
+    check = check_spec(spec, surfaces, **kwargs)
     result = ctx.actions.declare_output("checked.json", has_content_based_path = True)
     ctx.actions.run(
         cmd_args(
@@ -152,7 +152,7 @@ def _check(ctx, runner, spec, deps):
         ),
         category = "rolldown_check",
     )
-    return result
+    return ValidationSpec(name = "imports", validation_result = result)
 
 def typecheck_validations(ctx, info, tsconfig, platforms, plugins, associates = []):
     """Validation of the library's types, unless the rule or the toolchain turned it off.

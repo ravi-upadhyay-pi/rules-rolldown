@@ -1,8 +1,9 @@
 //! The dependency check reads only a library's own files.
 
+use rules_rolldown::check::check;
 use rules_rolldown::plugin::{HostContext, LibraryPlugin, Module};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use test_support::Project;
 
 fn library(code: &str, extra: serde_json::Value) -> Project {
@@ -298,6 +299,29 @@ export type Main = A | B | C | D | E | F;";
 
     // Assert: it passes.
     assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn check_test_may_import_private_files_and_node() {
+    // Arrange: a test that needs both, checked as a library and as a test.
+    let code = "import 'node:fs';\nimport '../ui/private';";
+    let project = library(code, json!({"deps": {"@app/ui": "//ui"}, "platforms": ["browser"]}));
+    let spec = |extra: Value| {
+        let spec = json!({"library": project.libraries[0], "libraries": [project.libraries[1]], "packages": []});
+        let mut spec = spec.as_object().unwrap().clone();
+        spec.extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(Value::Object(spec)).unwrap()
+    };
+    let test = json!({"associates": ["//ui"], "allow_node_builtins": true});
+
+    // Act: check both.
+    let [as_library, as_test] =
+        [json!({}), test].map(|extra| check(project.root(), spec(extra), &project.registry));
+
+    // Assert: only the test passes.
+    let error = format!("{:#}", as_library.unwrap_err());
+    assert!(error.contains("only exists in Node") && error.contains("private to //ui"), "{error}");
+    assert!(as_test.is_ok(), "{as_test:?}");
 }
 
 #[test]

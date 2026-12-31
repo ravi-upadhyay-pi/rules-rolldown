@@ -385,6 +385,31 @@ fn link_iife_finds_assets_next_to_script() {
 }
 
 #[test]
+fn link_omit_css_keeps_class_names() {
+    // Arrange: a stylesheet with an image, and one with class names.
+    let files = [
+        (
+            "app/main.ts",
+            "import './app.css';\nimport styles from './box.module.css';\nlog(styles.box);",
+        ),
+        ("app/app.css", ".a { background: url(./dot.png); }"),
+        ("app/box.module.css", ".box { color: red; }"),
+        ("app/dot.png", "png"),
+    ];
+    let project = Project::new()
+        .library("//app", &files, json!({"exports": {".": "app/main.ts"}}))
+        .bundle(json!({"omit_css": true}));
+
+    // Act: link and run it.
+    let names: Vec<_> = link(&project).iter().map(|output| output.filename().to_string()).collect();
+    let logs = project.run(Mode::Production);
+
+    // Assert: only the code is left, which still knows the class.
+    assert_eq!(names, ["app.mjs"]);
+    assert!(logs[0].ends_with("_box"), "{logs:?}");
+}
+
+#[test]
 fn link_identical_css_groups_share_one_output_file() {
     // Arrange: two distinct shared groups with identical CSS content.
     let entry = |library: &str| json!({"library": library, "path": null});

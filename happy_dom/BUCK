@@ -3,20 +3,20 @@ load(":npm_lock.json", lock = "value")
 
 rolldown_bundle(
     name = "happy_dom",
-    entry = ":register",
+    entry = ":run",
     platform = "node",
     visibility = ["PUBLIC"],
 )
 
 rolldown_lib(
-    name = "register",
-    srcs = ["register.ts"],
+    name = "run",
+    srcs = ["run.ts"],
     platforms = ["node"],
     tsconfig = ":tsconfig",
-    deps = [":@happy-dom/global-registrator"],
+    types = [":@types/node"],
+    deps = [":happy-dom"],
 )
 
-# Registering the simulated DOM adds its globals to Node.
 tsconfig(
     name = "tsconfig",
     lib = [

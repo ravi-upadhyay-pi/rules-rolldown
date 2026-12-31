@@ -9,6 +9,8 @@ load(
     "npm_spec",
     "prebundled_spec",
     "surface",
+    "test_entries",
+    "test_entries_error",
     "test_platform",
     "typecheck_spec",
 )
@@ -92,6 +94,20 @@ def _test_platform_follows_env():
     assert_eq("browser", test_platform("t", "browser", screenshot = False))
     assert_eq("node", test_platform("t", "node", screenshot = False))
 
+def _test_entries_are_called_like_files():
+    paths = ["ui/a.test.tsx", "ui/b.test.ts", "app/b.test.ts", "ui/helper.ts", "my.test.d/c.ts"]
+    assert_eq(
+        {"a.test": "ui/a.test.tsx", "ui/b.test": "ui/b.test.ts", "app/b.test": "app/b.test.ts"},
+        test_entries(paths),
+    )
+
+def _test_entries_rejects_duplicate_stems():
+    assert_eq(None, test_entries_error(["ui/a.test.tsx", "ui/b.test.ts", "app/b.test.ts"]))
+    assert_eq(
+        "ui/a.test.ts and ui/a.test.tsx both produce test entry ui/a.test",
+        test_entries_error(["ui/a.test.ts", "ui/a.test.tsx"]),
+    )
+
 def _npm_transitive_handles_cycles():
     packages = {
         "a": {"deps": {"b": "b"}},
@@ -113,4 +129,6 @@ def check_core_helpers():
     _typecheck_spec_omits_plugins()
     _typecheck_spec_shows_typings_to_checked_library_only()
     _test_platform_follows_env()
+    _test_entries_are_called_like_files()
+    _test_entries_rejects_duplicate_stems()
     _npm_transitive_handles_cycles()

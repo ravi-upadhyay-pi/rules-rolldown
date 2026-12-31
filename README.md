@@ -278,11 +278,20 @@ with `admin/index.html`.
 | `node` | Node | Server code |
 | `browser` | A real headless browser | Layout, focus, canvas, `ResizeObserver` |
 
-`screenshot = True` also saves a PNG and prints its path; it does not compare images. Browser tests
-use `$ROLLDOWN_BROWSER` or `google-chrome`.
+A test passes when its module finishes loading. It fails if the module throws, or if nothing handles
+an error or a rejected promise. Imports and types are checked as in a library. Each `*.test.*` file runs
+by its name, such as `button.test` for `ui/button.test.tsx`, and stacks name the original files and
+lines in every environment.
 
-`static_files` works as it does on a bundle. Browser tests fetch the files from `/`; Node tests read them
-next to the test, with `new URL("game.wasm", import.meta.url)`.
+- With `happy-dom`, all files of a test run in one process, each with a window and a JavaScript context
+  of its own. Stylesheets apply.
+- In a `browser`, `console` messages appear in the test's output. `screenshot = True` also saves a PNG
+  when the test is over and prints its path; it does not compare images. The browser is
+  `$ROLLDOWN_BROWSER` or `google-chrome`.
+- `omit_css = True` leaves out stylesheets. Class names of `*.module.css` files stay.
+
+`static_files` works as it does on a bundle. With `happy-dom` and in browsers, `fetch("/game.wasm")` gets
+the files. Node reads them next to the test, with `new URL("game.wasm", import.meta.url)`.
 
 A test may import private files of libraries in `associates`. Each library is linked in exactly one
 form, so the test and the code under test always share state.

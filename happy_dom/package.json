@@ -2,6 +2,7 @@
   "name": "happy-dom-setup",
   "private": true,
   "dependencies": {
-    "@happy-dom/global-registrator": "^20.0.0"
+    "@types/node": "^26.6.12",
+    "happy-dom": "^20.14.6"
   }
 }

@@ -350,9 +350,20 @@ def prebundled_spec(spec, compiled):
         "srcs": {path: "" for path in spec["srcs"]},
     }
 
-def check_spec(library, deps):
-    """Describes an import check of the spec `library` against its deps' `surface`s."""
-    return {"library": library} | _by_kind(deps)
+def check_spec(library, deps, associates = [], allow_node_builtins = False):
+    """Describes an import check to the runner.
+
+    Args:
+      library: Spec of the library to check.
+      deps: The `surface`s of its deps.
+      associates: Ids of deps whose private files the library may import, for tests.
+      allow_node_builtins: Whether browser code may import `node:` modules, for tests.
+    """
+    return {
+        "library": library,
+        "associates": associates,
+        "allow_node_builtins": allow_node_builtins,
+    } | _by_kind(deps)
 
 def typecheck_spec(library, libraries, options, associates = [], typings = {}):
     """Describes a type check to the type checker, which runs no plugins.
@@ -394,7 +405,8 @@ def bundle_spec(
         url_assets = False,
         lazy_barrel = False,
         fail_on_warnings = False,
-        stable_stylesheets = False):
+        stable_stylesheets = False,
+        omit_css = False):
     """Describes a bundle, dev server, or test to the runner.
 
     Args:
@@ -417,6 +429,7 @@ def bundle_spec(
       lazy_barrel: Whether to skip unused parts of modules that only export from others.
       fail_on_warnings: Whether warnings are errors.
       stable_stylesheets: Whether entries without styles have an empty stylesheet.
+      omit_css: Whether to leave out all stylesheets.
     """
     one_of(label, "platform", platform, PLATFORMS)
     one_of(label, "mode", mode, MODES)
@@ -446,6 +459,7 @@ def bundle_spec(
         "lazy_barrel": lazy_barrel,
         "fail_on_warnings": fail_on_warnings,
         "stable_stylesheets": stable_stylesheets,
+        "omit_css": omit_css,
     } | output | by_kind
 
 def test_platform(owner, env, screenshot):
@@ -454,6 +468,35 @@ def test_platform(owner, env, screenshot):
     if screenshot and env != "browser":
         fail("%s: `screenshot` needs `env = \"browser\"`" % owner)
     return "node" if env == "node" else "browser"
+
+def test_entries_error(srcs):
+    """Error if two `*.test.*` files in `srcs` share the same entry path."""
+    stems = {}
+    for path in srcs:
+        if ".test." not in path.split("/")[-1]:
+            continue
+        stem = path.rsplit(".", 1)[0]
+        if stem in stems:
+            return "{} and {} both produce test entry {}".format(stems[stem], path, stem)
+        stems[stem] = path
+    return None
+
+def test_entries(srcs):
+    """Entry names of a test's `*.test.*` files, to their paths.
+
+    An entry is called like its file, such as `button.test`, or like the whole path where several
+    files have the same name.
+    """
+    error = test_entries_error(srcs)
+    if error:
+        fail(error)
+    stems = {path: path.rsplit(".", 1)[0] for path in srcs if ".test." in path.split("/")[-1]}
+    names = [stem.split("/")[-1] for stem in stems.values()]
+    is_unique = lambda name: len([other for other in names if other == name]) == 1
+    return {
+        name if is_unique(name) else stem: path
+        for name, (path, stem) in zip(names, stems.items())
+    }
 
 def render_runner_main(crates):
     """Rust source of a runner that adds plugin crates to the built-in ones."""

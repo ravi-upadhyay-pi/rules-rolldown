@@ -3,6 +3,7 @@
 load(
     "//buck2:library.bzl",
     "TYPECHECK_ATTRS",
+    "imports_validation",
     "library_info",
     "merge_runtime_deps",
     "tsconfig_options",
@@ -11,7 +12,7 @@ load(
 load("//buck2:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos", "plugin_uses", "select_runner")
 load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path", "unique_artifact_map")
 load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
-load("//starlark:core.bzl", "bundle_spec", "emit_options", "library_spec", "plugins_error", "prebundled_spec", "test_platform")
+load("//starlark:core.bzl", "bundle_spec", "emit_options", "library_spec", "plugins_error", "prebundled_spec", "test_entries", "test_platform")
 load("//starlark:output.bzl", "entry_outputs", "output_error", "output_fields", "static_files_error")
 
 _BUNDLE_OPTIONS = ["url_assets", "lazy_barrel", "fail_on_warnings", "single_file", "stable_stylesheets", "strict_execution_order"]
@@ -259,6 +260,7 @@ def _rolldown_test_impl(ctx):
     library_plugins = plugin_infos(ctx, scopes = ["lib", "both"])
     bundle_plugins = plugin_infos(ctx, scopes = ["bundle", "both"])
     deps = merge_runtime_deps(ctx.attrs.deps + ctx.attrs.associates, library_plugins)
+    own_deps = [dep.label for dep in ctx.attrs.deps]
     srcs, error = unique_artifact_map(
         id,
         "srcs",
@@ -267,6 +269,7 @@ def _rolldown_test_impl(ctx):
     if error:
         fail(error)
     tsconfig = tsconfig_options(ctx, library_plugins)
+    allow_node_builtins = ctx.attrs.env != "browser"
     library = library_spec(
         id = id,
         name = "",
@@ -281,13 +284,17 @@ def _rolldown_test_impl(ctx):
         platforms = [platform],
         # A plugin with both scopes may be there only for its bundle side.
         plugins = plugin_uses(ctx, "lib", library_plugins, may_match_nothing = ["both"]),
-        bundle_imports = [],
-        keep_deps = [],
+        bundle_imports = [
+            module
+            for plugin in bundle_plugins
+            for module in plugin.virtual_modules
+        ],
+        # Whether a test needs private files of its associates is up to it.
+        keep_deps = [dep[RolldownInfo].id for dep in deps if dep.label not in own_deps],
     )
-    entries = {
-        "test%d" % index: struct(library = id, path = path)
-        for index, path in enumerate([path for path in srcs if ".test." in path])
-    }
+    entries = {name: struct(library = id, path = path) for name, path in test_entries(srcs).items()}
+    if not entries:
+        fail("%s: no file in `srcs` is called `*.test.*`" % id)
     info = library_info(ctx, library, deps, library_plugins, types = ctx.attrs.types)
     associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates]
     link = _link(ctx, [info], ctx.attrs.mode, ctx.attrs.force_raw, plugins)
@@ -314,7 +321,8 @@ def _rolldown_test_impl(ctx):
             ),
             static_files = ctx.attrs.static_files,
             associates = associates,
-            allow_node_builtins = ctx.attrs.env != "browser",
+            allow_node_builtins = allow_node_builtins,
+            omit_css = ctx.attrs.omit_css,
         ),
         allow_cache_upload = False,
     )
@@ -334,12 +342,21 @@ def _rolldown_test_impl(ctx):
     if ctx.attrs.screenshot:
         command.add("--screenshot")
     command.add(entries.keys())
-    validations = typecheck_validations(ctx, info, tsconfig, [platform], plugins, associates)
+    validations = [imports_validation(
+        ctx,
+        link.runner,
+        library,
+        deps,
+        associates = associates,
+        allow_node_builtins = allow_node_builtins,
+    )]
+    validations += typecheck_validations(ctx, info, tsconfig, [platform], plugins, associates)
     return [
         DefaultInfo(default_output = bundle),
         RunInfo(args = command),
         ExternalRunnerTestInfo(type = "custom", command = [command]),
-    ] + ([ValidationInfo(validations = validations)] if validations else [])
+        ValidationInfo(validations = validations),
+    ]
 
 _rolldown_test = rule(
     impl = _rolldown_test_impl,
@@ -348,6 +365,7 @@ _rolldown_test = rule(
         "deps": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
         "associates": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
         "env": attrs.string(default = "happy-dom"),
+        "omit_css": attrs.bool(default = False),
         "screenshot": attrs.bool(default = False),
         "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
         "mode": attrs.string(default = "development"),
@@ -360,8 +378,13 @@ _rolldown_test = rule(
 def rolldown_test(name, srcs, force_raw = False, **kwargs):
     """Runs each `*.test.*` file in `srcs` after linking them into a test bundle.
 
+    A test fails if it throws, or if nothing handles an error or a rejected promise. Files are run by
+    their names, such as `button.test` for `ui/button.test.tsx`. Imports and types are checked like
+    those of a library.
+
     Each of `plugins` applies to the test's own `srcs`, to the bundle, or to both, according to its
     `scope`. `runner`, `tsconfig`, `typecheck`, and `types` work as in `rolldown_lib`.
+    `omit_css` leaves out stylesheets, for tests that do not look at styles.
     """
     _rolldown_test(
         name = name,

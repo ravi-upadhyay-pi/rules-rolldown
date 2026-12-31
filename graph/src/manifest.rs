@@ -166,6 +166,8 @@ pub struct Bundle {
     pub fail_on_warnings: bool,
     /// Writes an empty stylesheet for entries without styles.
     pub stable_stylesheets: bool,
+    /// Leaves out all stylesheets. Modules still have the class names of `.module.css` files.
+    pub omit_css: bool,
     /// Keeps the exact import order across chunks, at the cost of larger output.
     pub strict_execution_order: bool,
     /// Output path to a file or directory on disk, copied unchanged.
@@ -189,6 +191,12 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 pub struct CheckSpec {
     pub library: Library,
+    /// Libraries whose private files the checked library may import, for tests.
+    #[serde(default)]
+    pub associates: Vec<String>,
+    /// Whether browser code may import `node:` modules, for tests running in Node.
+    #[serde(default)]
+    pub allow_node_builtins: bool,
     pub libraries: Vec<Library>,
     pub packages: Vec<NpmPackage>,
 }

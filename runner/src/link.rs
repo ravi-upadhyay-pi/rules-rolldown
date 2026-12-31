@@ -31,8 +31,7 @@ use rayon::prelude::*;
 use rolldown::{Bundler, InputItem};
 use rolldown_common::side_effects::HookSideEffects;
 use rolldown_common::{
-    EmittedAsset, ImportKind, ModuleType, Output, OutputAsset, RUNTIME_MODULE_KEY,
-    ResolvedExternal, StrOrBytes,
+    EmittedAsset, ImportKind, ModuleType, Output, RUNTIME_MODULE_KEY, ResolvedExternal, StrOrBytes,
 };
 use rolldown_error::{BuildDiagnostic, DiagnosticOptions, EventKind};
 use rolldown_plugin::{
@@ -227,6 +226,7 @@ pub(crate) struct Host {
     pub(crate) stylesheet_names: StylesheetNames,
     /// Whether entries without styles have an empty stylesheet.
     pub(crate) has_stable_stylesheets: bool,
+    pub(crate) omits_css: bool,
     /// Whether dynamic imports load their stylesheets, instead of the page with the entry.
     pub(crate) splits_styles: bool,
     /// Stylesheets that were parsed, by module id.
@@ -315,6 +315,7 @@ impl Host {
             css: css_output(bundle)?,
             stylesheet_names: StylesheetNames::new(bundle),
             has_stable_stylesheets: bundle.stable_stylesheets,
+            omits_css: bundle.omit_css,
             splits_styles: splits_styles(bundle),
             stylesheets: Mutex::default(),
             style_files: Mutex::default(),

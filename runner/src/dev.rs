@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// Output path to content.
@@ -32,22 +33,25 @@ setInterval(async () => {
 pub fn dev(root: &Path, spec: &Path, registry: &Registry, host: &str, port: u16) -> Result<()> {
     let listener = TcpListener::bind((host, port))
         .with_context(|| format!("cannot listen on {host}:{port}"))?;
-    let mut bundle: Bundle = read_json(spec)?;
-    let mut served = build(root, &bundle, registry)?;
-    let mut modified = modification_times(root, spec, &bundle);
-    let mut version = 0;
+    let bundle: Bundle = read_json(spec)?;
+    let served = build(root, &bundle, registry)?;
+    let modified = modification_times(root, spec, &bundle);
+    let version = 0;
     println!("Serving {} at http://{}", bundle.label, listener.local_addr()?);
+    let state = Mutex::new((bundle, served, modified, version));
     serve(&listener, |request| {
-        if modification_times(root, spec, &bundle) != modified {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (bundle, served, modified, version) = &mut *state;
+        if modification_times(root, spec, bundle) != *modified {
             let rebuilt = read_json(spec).and_then(|latest| {
-                bundle = latest;
-                build(root, &bundle, registry)
+                *bundle = latest;
+                build(root, bundle, registry)
             });
-            modified = modification_times(root, spec, &bundle);
+            *modified = modification_times(root, spec, bundle);
             match rebuilt {
                 Ok(files) => {
-                    served = files;
-                    version += 1;
+                    *served = files;
+                    *version += 1;
                 }
                 Err(error) => eprintln!("{error:#}"),
             }

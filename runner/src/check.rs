@@ -18,19 +18,19 @@ use std::path::Path;
 ///
 /// An import that only names types may also come from `types` or from an ambient declaration.
 pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
-    let CheckSpec { library, mut libraries, packages } = spec;
+    let CheckSpec { library, associates, allow_node_builtins, mut libraries, packages } = spec;
     let id = library.id.clone();
     let Collected { imports, ambient_modules, files } =
         collect_imports(root, &library, registry).with_context(|| id.clone())?;
     libraries.insert(0, library);
-    let graph = Graph::new(libraries, packages, &[])?;
+    let graph = Graph::new(libraries, packages, &associates)?;
     let library = &graph.libraries[0];
     let mut used = HashSet::new();
     let mut problems = Vec::new();
     for ((path, specifier), import) in &imports {
         if is_nodejs_builtin_module(specifier) {
-            if import.is_runtime
-                && library.platforms.iter().any(|platform| *platform != Platform::Node)
+            let is_missing = |platform: &Platform| *platform != Platform::Node;
+            if import.is_runtime && !allow_node_builtins && library.platforms.iter().any(is_missing)
             {
                 problems.push(format!("{path}: `{specifier}` only exists in Node"));
             }
