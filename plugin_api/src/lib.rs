@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use crate::bundle::{BundleContext, BundlePlugin, EmittedNames};
-pub use rolldown_common::{EmittedAsset, Output, OutputAsset, OutputChunk};
+pub use crate::bundle::{BundleContext, BundlePlugin, BundleState};
+pub use rolldown_common::{EmittedAsset, Output, OutputAsset, OutputChunk, OutputFormat};
 pub use rolldown_plugin as rolldown;
 
 /// A module while its library's plugins run.
@@ -30,17 +30,17 @@ pub struct Module {
 pub struct HostContext {
     node: Option<PathBuf>,
     tools: BTreeMap<String, PathBuf>,
-    emitted_names: EmittedNames,
+    state: BundleState,
 }
 
 impl HostContext {
-    /// Plugins of one bundle share `emitted_names`.
+    /// Plugins of one bundle share `state`.
     pub fn new(
         node: Option<PathBuf>,
         tools: BTreeMap<String, PathBuf>,
-        emitted_names: EmittedNames,
+        state: BundleState,
     ) -> HostContext {
-        HostContext { node, tools, emitted_names }
+        HostContext { node, tools, state }
     }
 
     /// The toolchain's Node.js.
@@ -136,9 +136,9 @@ impl Registry {
         create: fn(O, Collected, HostContext) -> P,
     ) -> Result<()> {
         let factory: BundleFactory = Box::new(move |options, collected, context| {
-            let names = context.emitted_names.clone();
+            let state = context.state.clone();
             let plugin = create(parse_options(options)?, collected, context);
-            Ok(Arc::new(Adapter { name, plugin, names }))
+            Ok(Arc::new(Adapter { name, plugin, state }))
         });
         let replaced = self.bundle.insert(name, factory);
         ensure!(replaced.is_none(), "two bundle plugins are registered as `{name}`");

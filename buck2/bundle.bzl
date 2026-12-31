@@ -14,7 +14,7 @@ load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load("//starlark:core.bzl", "bundle_spec", "emit_options", "library_spec", "plugins_error", "prebundled_spec", "test_platform")
 load("//starlark:output.bzl", "entry_outputs", "output_error", "output_fields", "static_files_error")
 
-_BUNDLE_OPTIONS = ["url_assets", "lazy_barrel", "fail_on_warnings", "single_file", "strict_execution_order"]
+_BUNDLE_OPTIONS = ["url_assets", "lazy_barrel", "fail_on_warnings", "single_file", "stable_stylesheets", "strict_execution_order"]
 
 _TYPED_OPTIONS = {
     "minify": "minify_options",
@@ -114,8 +114,14 @@ def _bundle(ctx, raw):
         static_files = ctx.attrs.static_files,
         **{name: getattr(ctx.attrs, name) for name in _BUNDLE_OPTIONS}
     )
-    has_page = any([plugin.builtin and plugin.plugin_name == "html" for plugin in plugins])
-    outputs = entry_outputs(options["format"], options["entries"], options["filenames"], options["sourcemap"], has_page)
+    outputs = entry_outputs(
+        format = options["format"],
+        entries = options["entries"],
+        filenames = options["filenames"],
+        sourcemap = options["sourcemap"],
+        stable_stylesheets = ctx.attrs.stable_stylesheets,
+        pages = [page for plugin in plugins if plugin.builtin for page in plugin.options.get("pages", {})],
+    )
     return struct(runner = link.runner, spec = spec, outputs = outputs)
 
 def _rolldown_bundle_impl(ctx):
@@ -157,6 +163,7 @@ _ATTRS = PLUGIN_ATTRS | {
     "url_assets": attrs.bool(default = False),
     "lazy_barrel": attrs.bool(default = False),
     "fail_on_warnings": attrs.bool(default = False),
+    "stable_stylesheets": attrs.bool(default = False),
     "single_file": attrs.bool(default = False),
     "strict_execution_order": attrs.bool(default = False),
     "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
@@ -209,7 +216,9 @@ def rolldown_bundle(name, entry = None, entries = {}, force_raw = False, **kwarg
         and classes keep their `name`; by default on Node), `entry_exports` (whether entries keep
         exports that the bundle does not use; by default except in browsers), `url_assets` (copy
         files in `new URL("…", import.meta.url)`), `lazy_barrel` (skip unused parts of modules that
-        only export from others), `fail_on_warnings`, `strict_execution_order`, `static_files`
+        only export from others), `fail_on_warnings`, `stable_stylesheets` (write
+        an empty stylesheet for entries without styles, so that `:app[app.css]` always exists),
+        `strict_execution_order`, `static_files`
         (output path to file or directory), and common attributes.
     """
     kwargs, error = encode_bundle_options(name, kwargs)

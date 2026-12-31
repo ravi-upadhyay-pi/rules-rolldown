@@ -97,7 +97,7 @@ impl Project {
         let fields =
             json!({"libraries": libraries, "packages": self.packages, "mode": mode.node_env()});
         let bundle = serde_json::from_value(merge(self.bundle.clone(), fields))?;
-        link(self.root(), &bundle, &self.registry)
+        Ok(link(self.root(), &bundle, &self.registry)?.outputs)
     }
 
     pub fn link_error(&self) -> String {

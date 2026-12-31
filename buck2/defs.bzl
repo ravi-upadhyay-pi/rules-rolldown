@@ -7,12 +7,13 @@ load("//buck2:plugin.bzl", _banner_plugin = "banner_plugin", _html_plugin = "htm
 load("//buck2:runner.bzl", _rolldown_runner = "rolldown_runner")
 load("//buck2:toolchain.bzl", _rolldown_toolchain = "rolldown_toolchain")
 load("//buck2:tsconfig.bzl", _tsconfig = "tsconfig")
-load("//starlark:output.bzl", _chunk_group = "chunk_group", _code_splitting = "code_splitting", _filenames = "filenames", _minify_options = "minify_options")
+load("//starlark:output.bzl", _chunk_group = "chunk_group", _code_splitting = "code_splitting", _filenames = "filenames", _html_page = "html_page", _minify_options = "minify_options")
 
 banner_plugin = _banner_plugin
 chunk_group = _chunk_group
 code_splitting = _code_splitting
 filenames = _filenames
+html_page = _html_page
 html_plugin = _html_plugin
 minify_options = _minify_options
 npm_lock_test = _npm_lock_test

@@ -112,6 +112,27 @@ fn check_stylesheet_imports_count_as_uses() {
 }
 
 #[test]
+fn check_css_url_with_query_and_fragment_resolves_asset() {
+    // Arrange: a stylesheet referencing local assets with query and fragment suffixes.
+    let files = [
+        ("app/main.ts", "import './app.css';"),
+        (
+            "app/app.css",
+            "@font-face { src: url('./font.woff#iefix'); }\n.a { background: url('./dot.png?v=1'); }",
+        ),
+        ("app/font.woff", "woff"),
+        ("app/dot.png", "png"),
+    ];
+    let project = Project::new().library("//app", &files, json!({}));
+
+    // Act: check the library.
+    let result = project.check("//app");
+
+    // Assert: suffixes do not break asset resolution.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
 fn check_stylesheet_import_prefers_relative_file() {
     // Arrange: a folder with the same name and file as a dependency.
     let project = Project::new()

@@ -215,19 +215,60 @@ rolldown_bundle(
 |---|---|
 | `minify_options(...)` | Turns off steps, removes `console` calls, labels, legal comments, or unused calls of functions you name as pure. |
 | `code_splitting(...)` | Puts packages and files, given as globs, into chunks of their own, with limits on size and sharing. |
-| `filenames(...)` | Templates for entries, chunks, and assets with `[name]` and `[hash]`. |
+| `filenames(...)` | Templates for entries, chunks, assets, and stylesheets with `[name]` and `[hash]`. |
 | `sourcemap` | `True` or `file` for `.map` files, `inline`, or `hidden` for `.map` files that the code does not link to. |
 | `single_file` | Inlines dynamic imports. |
 | `url_assets` | Copies the files in `new URL("./game.wasm", import.meta.url)`, which are otherwise left as written. URLs of `static_files` stay, and need code at the top of the output. |
 | `lazy_barrel` | Skips unused parts of modules that only export from others and have no side effects. |
 | `fail_on_warnings` | Makes Rolldown's warnings errors. Buck2 shows warnings of successful actions with `-v 2,stderr`. |
 
-Files with known names are targets too: `:app[js/app.js]`, or `:app[index.html]` with `html_plugin`.
+Files with known names are targets too, such as `:app[js/app.js]`, and `:app[index.html]` with
+`html_plugin`. Stylesheets are only written for entries that have styles, which the build knows after
+linking. With `stable_stylesheets = True` every entry has one, empty if need be, and `:app[app.css]` is
+a target.
 Source maps name files by cell and package, such as `<cell>/ui/button.tsx` and
 `node_modules/react/index.js`, so they are the same on every machine.
 
 SVG files with the module type `dataurl` become text where that is shorter than Base64. Such a URL is
 safe in `url()` with and without quotes.
+
+### Stylesheets
+
+Each entry has a stylesheet with its name, such as `app.css`, whose rules are in the order in which the
+modules that import them run. In bundles for browsers with `format = "esm"`:
+
+- `import("./dialog")` loads the stylesheets that the page lacks before the code runs.
+- Stylesheets that several entries use are in files of their own. `app.css` then imports all files in
+  order, so a page only needs that one. `html_plugin` links the files directly, which is faster.
+
+Other bundles, and those with `single_file`, put everything in the entry's stylesheet. Rules are never
+written twice or reordered. URLs in stylesheets are relative to the file they end up in.
+
+`minify` also applies to CSS. The bundle's `target`, an edition such as `es2020` or browsers such as
+`chrome100,safari16`, decides which features are lowered and which prefixes are added, also without
+`minify`.
+
+### Pages
+
+`html_plugin` writes an `index.html` that loads every entry, or the pages you describe:
+
+```starlark
+html_plugin(
+    name = "html",
+    pages = {
+        "index.html": html_page(title = "Shop", entries = ["app"]),
+        "admin/index.html": html_page(title = "Admin", entries = ["admin"], template = "admin.html"),
+    },
+    public_path = "/static/",
+)
+```
+
+URLs start with `public_path`, which is `/` by default, so they work on pages of any depth and with
+client-side routes. `./` makes them relative to each page instead. Pages preload the chunks that their
+entries import. With `format = "iife"` they load a deferred script instead of a module.
+
+`rolldown_dev` serves from `/`, so give it a plugin without another `public_path`. It answers `/admin/`
+with `admin/index.html`.
 
 ### Tests
 
@@ -404,7 +445,8 @@ To migrate a repository step by step:
 
 - With several entries or dynamic imports, shared chunks can run earlier than in the source order. Set
   `strict_execution_order = True` on the bundle to prevent that, at the cost of larger output.
-- Each entry gets one stylesheet, which includes the CSS of code it loads on demand.
+- A dynamic import first loads its stylesheets and then its code, not both at once.
+- Stylesheets have no source maps.
 - `rolldown_dev` reloads the page; it does not replace modules in place.
 - Web workers need a bundle of their own.
 - Packages with native binaries are skipped when optional. Install scripts never run.

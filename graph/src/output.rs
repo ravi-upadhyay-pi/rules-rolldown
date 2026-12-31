@@ -115,6 +115,10 @@ pub struct Filenames {
     pub entry: Option<String>,
     pub chunk: Option<String>,
     pub asset: Option<String>,
+    /// Stylesheets of entries.
+    pub stylesheet: Option<String>,
+    /// Stylesheets that entries share, or that dynamic imports load.
+    pub stylesheet_chunk: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

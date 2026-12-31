@@ -2,7 +2,7 @@
 
 use crate::link::Host;
 use crate::manifest::{Bundle, Library, Mode, PluginUse, Tool};
-use crate::plugin::{Collected, EmittedNames, HostContext, LibraryPlugin, Registry};
+use crate::plugin::{BundleState, Collected, HostContext, LibraryPlugin, Registry};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rolldown_common::ResolvedExternal::Bool;
 use rolldown_plugin::{
@@ -40,7 +40,7 @@ pub fn library_plugins<'a>(
             let plugin = factory(&used.options).with_context(describe)?;
             Ok(AttachedPlugin {
                 used,
-                context: host_context(used, &EmittedNames::default()).with_context(describe)?,
+                context: host_context(used, &BundleState::default()).with_context(describe)?,
                 plugin,
             })
         })
@@ -55,13 +55,12 @@ pub fn bundle_plugins(
     host: &Arc<Host>,
 ) -> Result<Vec<Arc<dyn Pluginable>>> {
     let label = &bundle.label;
-    let names = EmittedNames::default();
     let created = active(&bundle.plugins, bundle.mode, label)?
         .into_iter()
         .map(|used| {
             let factory = find(&registry.bundle, used, label, "bundle")?;
             let data = collected.remove(&used.name).unwrap_or_default();
-            let plugin = host_context(used, &names)
+            let plugin = host_context(used, &host.output)
                 .and_then(|context| factory(&used.options, data, context))
                 .with_context(|| format!("{label}: plugin `{}`", used.name))?;
             Ok(Arc::new(BundleScope { plugin, used: used.clone(), host: Arc::clone(host) })
@@ -86,7 +85,7 @@ fn active<'a>(plugins: &'a [PluginUse], mode: Mode, owner: &str) -> Result<Vec<&
     Ok(active)
 }
 
-fn host_context(used: &PluginUse, names: &EmittedNames) -> Result<HostContext> {
+fn host_context(used: &PluginUse, state: &BundleState) -> Result<HostContext> {
     let tool = |(name, tool): (&String, &Tool)| {
         let path = match tool {
             Tool::File(path) => path,
@@ -98,7 +97,7 @@ fn host_context(used: &PluginUse, names: &EmittedNames) -> Result<HostContext> {
     Ok(HostContext::new(
         node.transpose()?,
         used.tools.iter().map(tool).collect::<Result<_>>()?,
-        names.clone(),
+        state.clone(),
     ))
 }
 

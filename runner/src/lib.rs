@@ -9,6 +9,8 @@ pub mod npm;
 mod options;
 mod plugins;
 mod serve;
+mod styles;
+mod stylesheets;
 pub mod test_runner;
 
 pub use library_graph::{manifest, output, resolve, tsconfig};
@@ -98,7 +100,7 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
         }
         Command::Bundle { spec, out } => {
             let bundle: Bundle = read_json(&spec)?;
-            let outputs = link::link(&root, &bundle, registry)?;
+            let outputs = link::link(&root, &bundle, registry)?.outputs;
             link::write(&root, &bundle, &outputs, &out)
         }
         Command::Dev { spec, host, port } => dev::dev(&root, &spec, registry, &host, port),

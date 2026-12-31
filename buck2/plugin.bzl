@@ -4,7 +4,8 @@ load("@prelude//rust:link_info.bzl", "RustLinkInfo")
 load("//buck2:providers.bzl", "NpmPackageInfo", "RolldownInfo", "RolldownPluginInfo", "TsConfigInfo", "label_id", "unique_artifact_map")
 load("//buck2:runner.bzl", "plugin_deps")
 load("//buck2:toolchain.bzl", "RolldownToolchainInfo")
-load("//starlark:core.bzl", "MODES", "html_options", "plugin_error", "plugin_use", "plugins_error")
+load("//starlark:core.bzl", "MODES", "plugin_error", "plugin_use", "plugins_error")
+load("//starlark:output.bzl", "html_error", "html_options", "html_page")
 
 # Attributes of rules that attach plugins.
 PLUGIN_ATTRS = {
@@ -179,21 +180,38 @@ def _builtin_plugin(name, plugin_name, options, visibility, default_inputs = {})
         visibility = visibility,
     )
 
-def html_plugin(name, title = "App", public_path = "/", entries = None, template = None, visibility = ["PUBLIC"]):
-    """Declares a plugin that writes an `index.html` loading the bundle.
+def html_plugin(
+        name,
+        title = None,
+        public_path = "/",
+        entries = None,
+        template = None,
+        pages = None,
+        visibility = ["PUBLIC"]):
+    """Declares a plugin that writes pages loading the bundle.
 
     Args:
       name: Target name.
-      title: Title of the page.
-      public_path: URL of the directory that the bundle is served from.
-      entries: Output names of the entries to load; all by default.
+      title: Title of `index.html`; `App` by default.
+      public_path: URL of the directory that the bundle is served from, or `./` for URLs relative to
+        each page. `rolldown_dev` serves from `/`.
+      entries: Output names of the entries that `index.html` loads; all by default.
       template: Page to add tags to instead of an empty one; it must contain `</head>`.
+      pages: Output path to `html_page(...)`, instead of only `index.html` as described by `title`,
+        `entries`, and `template`.
       visibility: Targets that may use the plugin.
     """
+    if pages == None:
+        pages = {"index.html": html_page(title = title or "App", entries = entries, template = template)}
+    elif title or entries or template:
+        fail("html_plugin(%r): with `pages`, set `title`, `entries`, and `template` on each page" % name)
+    error = html_error(pages)
+    if error:
+        fail("html_plugin(%r): %s" % (name, error))
     _builtin_plugin(
         name = name,
-        default_inputs = {"template": template} if template else {},
-        options = html_options(title, public_path, entries),
+        default_inputs = {path: page.template for path, page in pages.items() if page.template},
+        options = html_options(public_path, pages),
         plugin_name = "html",
         visibility = visibility,
     )

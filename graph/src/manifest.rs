@@ -164,6 +164,8 @@ pub struct Bundle {
     /// Skips parts of side-effect-free modules that only export from others.
     pub lazy_barrel: bool,
     pub fail_on_warnings: bool,
+    /// Writes an empty stylesheet for entries without styles.
+    pub stable_stylesheets: bool,
     /// Keeps the exact import order across chunks, at the cost of larger output.
     pub strict_execution_order: bool,
     /// Output path to a file or directory on disk, copied unchanged.

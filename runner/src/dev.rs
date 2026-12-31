@@ -1,6 +1,6 @@
 //! Dev server: links raw sources, rebuilds when they change, and reloads the page.
 
-use crate::link::{files, link, static_files};
+use crate::link::{Linked, files, link, static_files};
 use crate::manifest::{Bundle, read_json};
 use crate::plugin::Registry;
 use crate::serve::serve;
@@ -54,34 +54,42 @@ pub fn dev(root: &Path, spec: &Path, registry: &Registry, host: &str, port: u16)
         }
         match request.path.as_str() {
             "__version" => Some(format!("v{version}").into_bytes()),
-            "" => served.get("index.html").cloned(),
-            path => served.get(path).cloned(),
+            path => served.get(path).or_else(|| served.get(&index_of(path))).cloned(),
         }
     })
 }
 
 fn build(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Files> {
-    let outputs = link(root, bundle, registry)?;
-    let mut files = files(root, bundle, &outputs)?;
-    let page = files.remove("index.html");
-    let page = page.unwrap_or_else(|| default_page(&outputs, &bundle.label).into_bytes());
-    let page = [page.as_slice(), RELOAD.as_bytes()].concat();
-    files.insert("index.html".into(), page);
+    let linked = link(root, bundle, registry)?;
+    let mut files = files(root, bundle, &linked.outputs)?;
+    files
+        .entry("index.html".into())
+        .or_insert_with(|| default_page(&linked, &bundle.label).into_bytes());
+    let pages = files.iter_mut().filter(|(path, _)| path.ends_with(".html"));
+    pages.for_each(|(_, page)| page.extend(RELOAD.as_bytes()));
     Ok(files)
 }
 
+/// The page of a directory.
+fn index_of(path: &str) -> String {
+    format!("{path}/index.html").trim_start_matches('/').replace("//", "/")
+}
+
 /// A page loading every entry, for bundles without an HTML plugin.
-fn default_page(outputs: &[Output], title: &str) -> String {
-    let tag = |output: &Output| match output {
-        Output::Chunk(chunk) if chunk.is_entry && !chunk.filename.ends_with(".cjs") => {
-            format!("<script type=\"module\" src=\"/{}\"></script>\n", chunk.filename)
+fn default_page(linked: &Linked, title: &str) -> String {
+    let mut seen = BTreeSet::new();
+    let links = linked.stylesheets.values().flatten().filter(|path| seen.insert(*path));
+    let mut tags: String =
+        links.map(|path| format!("<link rel=\"stylesheet\" href=\"/{path}\">\n")).collect();
+    for output in &linked.outputs {
+        if let Output::Chunk(chunk) = output
+            && chunk.is_entry
+            && !chunk.filename.ends_with(".cjs")
+        {
+            let path = &chunk.filename;
+            tags.push_str(&format!("<script type=\"module\" src=\"/{path}\"></script>\n"));
         }
-        Output::Asset(asset) if asset.filename.ends_with(".css") => {
-            format!("<link rel=\"stylesheet\" href=\"/{}\">\n", asset.filename)
-        }
-        _ => String::new(),
-    };
-    let tags: String = outputs.iter().map(tag).collect();
+    }
     format!(
         "<!doctype html>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<div id=\"root\"></div>\n{tags}"
     )

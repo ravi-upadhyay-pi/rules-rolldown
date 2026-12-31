@@ -1,6 +1,6 @@
 """Load-time tests for the plugin logic in `//starlark:core.bzl`."""
 
-load("//starlark:core.bzl", "MODES", "html_options", "plugin_error", "plugin_tsconfig", "plugin_use", "plugins_error", "virtual_patterns_error")
+load("//starlark:core.bzl", "MODES", "plugin_error", "plugin_tsconfig", "plugin_use", "plugins_error", "virtual_patterns_error")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_plugin_helpers():
@@ -17,7 +17,6 @@ def check_plugin_helpers():
     _plugin_use_gives_node_to_custom_plugins()
     _plugin_tsconfig_returns_the_one_provided()
     _plugin_tsconfig_rejects_different_options()
-    _html_options_leaves_out_unset_entries()
 
 def _plugin(name = "solid", **overrides):
     fields = {
@@ -129,7 +128,3 @@ def _plugin_tsconfig_rejects_different_options():
         _plugin("b", tsconfig = struct(options = {"jsx": "react"})),
     ])
     _assert_mentions(error, "plugins `a` and `b` provide different `tsconfig`s")
-
-def _html_options_leaves_out_unset_entries():
-    assert_eq({"title": "App", "public_path": "/"}, html_options("App", "/", None))
-    assert_eq(["main"], html_options("App", "/", ["main"])["entries"])

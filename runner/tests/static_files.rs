@@ -261,3 +261,42 @@ fn write_rejects_noncanonical_static_output_paths() {
     assert!(!out.join("file.txt").exists());
     assert!(!project.root().join("escape.txt").exists());
 }
+
+#[test]
+fn dev_default_page_links_split_stylesheets_in_order() {
+    // Arrange: two entries that share a stylesheet.
+    let project = Project::new()
+        .library("//shared", &[("shared/shared.css", ".shared { color: red; }")], json!({"name": "shared", "exports": {"./shared.css": "shared/shared.css"}}))
+        .library("//app", &[("app/main.ts", "import 'shared/shared.css';\nimport './app.css';"), ("app/app.css", ".app { color: red; }")], json!({"exports": {".": "app/main.ts"}, "deps": {"shared": "//shared"}}))
+        .library("//admin", &[("admin/main.ts", "import 'shared/shared.css';")], json!({"exports": {".": "admin/main.ts"}, "deps": {"shared": "//shared"}}))
+        .bundle(json!({"entries": {"app": {"library": "//app", "path": null}, "admin": {"library": "//admin", "path": null}}}));
+    let port = start(&project);
+
+    // Act: open the page, and each stylesheet that it links.
+    let page = String::from_utf8(get(port, "/").1).unwrap();
+    let links = page.split("rel=\"stylesheet\" href=\"").skip(1);
+    let paths: Vec<_> = links.map(|link| link.split('"').next().unwrap()).collect();
+    let styles: String =
+        paths.iter().map(|path| String::from_utf8(get(port, path).1).unwrap()).collect();
+
+    // Assert: every rule is there once, and the shared one comes first.
+    assert_eq!(paths.len(), 2, "{page}");
+    assert_eq!(styles.matches(".shared").count(), 1, "{styles}");
+    assert!(styles.find(".shared") < styles.find(".app"), "{styles}");
+}
+
+#[test]
+fn dev_answers_directory_with_its_page() {
+    // Arrange: a page in a directory.
+    let project = game().bundle(json!({"static_files": {"admin/index.html": "admin.html"}}));
+    project.write(&[("admin.html", "<title>Admin</title>")]);
+    let port = start(&project);
+
+    // Act: ask for the directory in both ways.
+    let pages = ["/admin", "/admin/"].map(|path| String::from_utf8(get(port, path).1).unwrap());
+
+    // Assert: both are the page, which reloads like the first one.
+    for page in pages {
+        assert!(page.starts_with("<title>Admin</title>") && page.contains("/__version"), "{page}");
+    }
+}

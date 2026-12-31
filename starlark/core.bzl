@@ -213,11 +213,6 @@ def plugin_tsconfig(plugins):
             )
     return providers[0].tsconfig if providers else None, None
 
-def html_options(title, public_path, entries):
-    """Options of the built-in `html` plugin."""
-    options = {"title": title, "public_path": public_path}
-    return options if entries == None else options | {"entries": entries}
-
 def lower_exports(owner, exports, srcs):
     """Validates `exports` and returns subpath to logical path, or `None` when undeclared."""
     if not exports:
@@ -398,7 +393,8 @@ def bundle_spec(
         allow_node_builtins = False,
         url_assets = False,
         lazy_barrel = False,
-        fail_on_warnings = False):
+        fail_on_warnings = False,
+        stable_stylesheets = False):
     """Describes a bundle, dev server, or test to the runner.
 
     Args:
@@ -420,6 +416,7 @@ def bundle_spec(
       url_assets: Whether files in `new URL("…", import.meta.url)` are copied.
       lazy_barrel: Whether to skip unused parts of modules that only export from others.
       fail_on_warnings: Whether warnings are errors.
+      stable_stylesheets: Whether entries without styles have an empty stylesheet.
     """
     one_of(label, "platform", platform, PLATFORMS)
     one_of(label, "mode", mode, MODES)
@@ -448,6 +445,7 @@ def bundle_spec(
         "url_assets": url_assets,
         "lazy_barrel": lazy_barrel,
         "fail_on_warnings": fail_on_warnings,
+        "stable_stylesheets": stable_stylesheets,
     } | output | by_kind
 
 def test_platform(owner, env, screenshot):

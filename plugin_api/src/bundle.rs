@@ -8,10 +8,10 @@ use rolldown_plugin::{
     HookResolveIdReturn, HookUsage, Plugin, PluginContext, PluginHookMeta, SharedLoadPluginContext,
 };
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Shapes the output of a bundle.
 ///
@@ -94,23 +94,44 @@ pub trait BundlePlugin: Debug + Send + Sync + 'static {
     }
 }
 
-/// Names of the files that the plugins of one bundle emitted.
+/// What the host and the plugins of one bundle share.
 #[derive(Clone, Debug, Default)]
-pub struct EmittedNames(Arc<Mutex<BTreeSet<String>>>);
+pub struct BundleState(Arc<Mutex<Shared>>);
 
-impl EmittedNames {
+#[derive(Debug, Default)]
+struct Shared {
+    /// Names of the files that plugins emitted.
+    emitted: BTreeSet<String>,
+    stylesheets: BTreeMap<String, Vec<String>>,
+}
+
+impl BundleState {
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Rolldown keeps only one of two emitted files with the same name, without an error.
-    fn claim(&self, name: &str) -> Result<()> {
-        let mut names = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        ensure!(names.insert(name.into()), "a file called `{name}` was already emitted");
+    fn claim_name(&self, name: &str) -> Result<()> {
+        let is_new = self.shared().emitted.insert(name.into());
+        ensure!(is_new, "a file called `{name}` was already emitted");
         Ok(())
+    }
+
+    /// Entry name to its stylesheets, in the order in which a page loads them.
+    pub fn stylesheets(&self) -> BTreeMap<String, Vec<String>> {
+        self.shared().stylesheets.clone()
+    }
+
+    /// For the host.
+    pub fn set_stylesheets(&self, stylesheets: &BTreeMap<String, Vec<String>>) {
+        self.shared().stylesheets = stylesheets.clone();
     }
 }
 
 /// What a bundle plugin's hooks can do in the bundle.
 pub struct BundleContext {
     inner: PluginContext,
-    names: EmittedNames,
+    state: BundleState,
 }
 
 impl BundleContext {
@@ -119,9 +140,15 @@ impl BundleContext {
     /// A `file_name` is used as it is and must be unique. A `name` gets a hash that makes it so.
     pub fn emit_file(&self, asset: EmittedAsset) -> Result<String> {
         if let Some(name) = &asset.file_name {
-            self.names.claim(name)?;
+            self.state.claim_name(name)?;
         }
         Ok(self.inner.emit_file(asset, None, None)?.to_string())
+    }
+
+    /// Output paths of the stylesheets of an entry, in the order in which a page loads them. They are
+    /// known in `generate_bundle`.
+    pub fn stylesheets(&self, entry: &str) -> Vec<String> {
+        self.state.shared().stylesheets.get(entry).cloned().unwrap_or_default()
     }
 
     /// The path in the output of the file behind a reference.
@@ -150,12 +177,12 @@ impl BundleContext {
 pub(crate) struct Adapter<P> {
     pub name: &'static str,
     pub plugin: P,
-    pub names: EmittedNames,
+    pub state: BundleState,
 }
 
 impl<P> Adapter<P> {
     fn context(&self, ctx: &PluginContext) -> BundleContext {
-        BundleContext { inner: ctx.clone(), names: self.names.clone() }
+        BundleContext { inner: ctx.clone(), state: self.state.clone() }
     }
 }
 

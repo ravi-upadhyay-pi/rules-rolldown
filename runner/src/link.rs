@@ -9,16 +9,17 @@ use crate::compile::{
     Compiled, CompiledModule, Content, Purpose, compile_code, is_plain_typescript, load_or_compile,
     matches_any,
 };
-use crate::css::{self, CssHost};
+use crate::css::{self, CssHost, Stylesheet};
 use crate::manifest::{
-    Bundle, Entry, Library, Loader, Mode, Platform, matches_virtual, write_file,
+    Bundle, Entry, Format, Library, Loader, Mode, Platform, matches_virtual, write_file,
 };
 use crate::npm::{NpmModule, NpmResolver, NpmTarget};
 use crate::options::bundler_options;
 use crate::output::ChunkGroup;
-use crate::plugin::{Collected, Module, Registry};
+use crate::plugin::{BundleState, Collected, Module, Registry};
 use crate::plugins::{VIRTUAL, bundle_plugins};
 use crate::resolve::{Graph, Node, Target, cell_relative_path, is_relative};
+use crate::stylesheets::StyleFiles;
 use crate::tsconfig::{EmitOptions, Jsx};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use arcstr::ArcStr;
@@ -36,12 +37,14 @@ use rolldown_common::{
 use rolldown_error::{BuildDiagnostic, DiagnosticOptions, EventKind};
 use rolldown_plugin::{
     HookGenerateBundleArgs, HookLoadArgs, HookLoadOutput, HookLoadReturn, HookNoopReturn,
+    HookRenderChunkArgs, HookRenderChunkReturn, HookResolveFileUrlArgs, HookResolveFileUrlReturn,
     HookResolveIdArgs, HookResolveIdOutput, HookResolveIdReturn, HookUsage, Plugin, PluginContext,
     PluginHookMeta, PluginOrder, Pluginable, SharedLoadPluginContext,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::runtime::Runtime;
@@ -50,10 +53,19 @@ const IGNORED: &str = "\0ignored";
 /// Among plugins with the same order the host is first, as it is listed first.
 const BEFORE_BUNDLE_PLUGINS: PluginHookMeta = PluginHookMeta { order: Some(PluginOrder::Pre) };
 
-/// Links `bundle` and returns its output files. Paths in the manifest are relative to `root`.
-pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Vec<Output>> {
+/// The result of linking a bundle.
+pub struct Linked {
+    pub outputs: Vec<Output>,
+    /// Entry name to the stylesheets that a page with it loads, in order.
+    pub stylesheets: BTreeMap<String, Vec<String>>,
+}
+
+/// Links `bundle`. Paths in the manifest are relative to `root`.
+pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Linked> {
     let host = Arc::new(Host::new(root, bundle, registry)?);
-    let input = host.entries(bundle)?;
+    let input = host.entries.iter();
+    let input = input.map(|(name, id)| InputItem { name: Some(name.clone()), import: id.clone() });
+    let input = input.collect();
     let collected = collect(&host);
     let mut plugins: Vec<Arc<dyn Pluginable>> = vec![Arc::clone(&host) as Arc<dyn Pluginable>];
     plugins.extend(bundle_plugins(registry, bundle, collected, &host)?);
@@ -83,7 +95,7 @@ pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Vec<Out
         let name = output.filename();
         ensure!(names.insert(name), "{}: two outputs are called {name}", bundle.label);
     }
-    Ok(output.assets)
+    Ok(Linked { outputs: output.assets, stylesheets: host.output.stylesheets() })
 }
 
 /// Writes linked files and the bundle's static files to `out`.
@@ -198,17 +210,30 @@ enum Owner<'a> {
 /// The Rolldown plugin that resolves and loads every module of the graph.
 #[derive(Debug)]
 pub(crate) struct Host {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     graph: Graph,
     /// Same order as `graph.libraries`.
     compiled: Vec<Compiled>,
     /// npm package directory to its position in `graph.packages`.
     packages: HashMap<PathBuf, usize>,
     npm: NpmResolver,
+    /// Entry name to module id.
+    pub(crate) entries: BTreeMap<String, String>,
     platform: Platform,
     mode: Mode,
-    minify: bool,
+    format: Format,
     sourcemap: bool,
+    pub(crate) css: css::Output,
+    pub(crate) stylesheet_names: StylesheetNames,
+    /// Whether entries without styles have an empty stylesheet.
+    pub(crate) has_stable_stylesheets: bool,
+    /// Whether dynamic imports load their stylesheets, instead of the page with the entry.
+    pub(crate) splits_styles: bool,
+    /// Stylesheets that were parsed, by module id.
+    pub(crate) stylesheets: Mutex<HashMap<String, Arc<Stylesheet>>>,
+    pub(crate) style_files: Mutex<Option<Arc<StyleFiles>>>,
+    /// Shared with the bundle's plugins.
+    pub(crate) output: BundleState,
     allow_node_builtins: bool,
     /// Output paths of static files, which code can reach by URL.
     static_files: BTreeSet<String>,
@@ -220,6 +245,23 @@ pub(crate) struct Host {
     virtual_modules: Mutex<HashMap<String, String>>,
     /// Chunk name to what bundle plugins add to it.
     added: Mutex<HashMap<ArcStr, Added>>,
+}
+
+/// Templates of the paths of stylesheets.
+#[derive(Debug)]
+pub(crate) struct StylesheetNames {
+    pub entry: String,
+    pub chunk: String,
+}
+
+impl StylesheetNames {
+    fn new(bundle: &Bundle) -> StylesheetNames {
+        let names = &bundle.filenames;
+        StylesheetNames {
+            entry: names.stylesheet.clone().unwrap_or_else(|| "[name].css".into()),
+            chunk: names.stylesheet_chunk.clone().unwrap_or_else(|| "chunk-[hash].css".into()),
+        }
+    }
 }
 
 /// Text around a chunk. Rolldown minifies the banners and footers of plugins, which removes
@@ -260,7 +302,7 @@ impl Host {
             bundle.allow_node_builtins,
         );
         let static_files = static_files(&root, bundle)?.into_iter().map(|(path, _)| path).collect();
-        Ok(Host {
+        let mut host = Host {
             root,
             graph,
             compiled,
@@ -268,7 +310,15 @@ impl Host {
             npm,
             platform: bundle.platform,
             mode: bundle.mode,
-            minify: bundle.minify.is_enabled(),
+            entries: BTreeMap::new(),
+            format: bundle.format,
+            css: css_output(bundle)?,
+            stylesheet_names: StylesheetNames::new(bundle),
+            has_stable_stylesheets: bundle.stable_stylesheets,
+            splits_styles: splits_styles(bundle),
+            stylesheets: Mutex::default(),
+            style_files: Mutex::default(),
+            output: BundleState::default(),
             sourcemap: bundle.sourcemap.is_some(),
             allow_node_builtins: bundle.allow_node_builtins,
             static_files,
@@ -276,10 +326,12 @@ impl Host {
             loaded_packages: Mutex::default(),
             virtual_modules: Mutex::default(),
             added: Mutex::default(),
-        })
+        };
+        host.entries = host.entry_ids(bundle)?;
+        Ok(host)
     }
 
-    fn entries(&self, bundle: &Bundle) -> Result<Vec<InputItem>> {
+    fn entry_ids(&self, bundle: &Bundle) -> Result<BTreeMap<String, String>> {
         let entry = |(name, entry): (&String, &Entry)| {
             let node = self.graph.node(&entry.library);
             let node = node.with_context(|| format!("unknown entry {}", entry.library))?;
@@ -289,8 +341,8 @@ impl Host {
                 }
                 _ => self.graph.resolve_export(node, ".".into(), &entry.library)?,
             };
-            let import = self.locate(target, false)?.context("entry not found")?.id;
-            Ok(InputItem { name: Some(name.clone()), import: import.to_string() })
+            let module = self.locate(target, false)?.context("entry not found")?;
+            Ok((name.clone(), module.id.to_string()))
         };
         bundle.entries.iter().map(entry).collect()
     }
@@ -574,6 +626,24 @@ impl Host {
         Ok(())
     }
 
+    /// How the module `id` is loaded, without reading it.
+    pub(crate) fn loader(&self, id: &str) -> Option<Loader> {
+        match self.owner(id)? {
+            Owner::Library(library, path) => {
+                Some(self.compiled[library].modules.get(path.as_ref())?.loader)
+            }
+            Owner::Package(_) => Some(Loader::for_path(id)),
+        }
+    }
+
+    /// The file behind a module that is copied into the output.
+    pub(crate) fn binary_file(&self, id: &str) -> Result<Option<PathBuf>> {
+        Ok(match self.module(id)?.map(|module| module.into_owned().content) {
+            Some(Content::File(file)) => Some(file),
+            _ => None,
+        })
+    }
+
     fn text(&self, id: &str) -> Result<String> {
         match self.module(id)?.map(Cow::into_owned) {
             Some(CompiledModule { content: Content::Text(code, _), .. }) => Ok(code),
@@ -581,41 +651,36 @@ impl Host {
         }
     }
 
-    fn emit_file(&self, ctx: &PluginContext, file: &Path, name: &Path) -> Result<ArcStr> {
+    pub(crate) fn emit_file(
+        &self,
+        ctx: &PluginContext,
+        file: &Path,
+        name: &Path,
+    ) -> Result<ArcStr> {
         let source = fs::read(file).with_context(|| format!("reading {}", file.display()))?;
         let name = name.file_name().map(|name| name.to_string_lossy().into_owned());
         let asset = EmittedAsset { name, source: StrOrBytes::Bytes(source), ..Default::default() };
         ctx.emit_file(asset, None, None)
     }
+}
 
-    /// Concatenates an entry's stylesheets in the order their modules execute.
-    fn stylesheet(&self, ctx: &PluginContext, entry: &str) -> Result<String> {
-        let mut code = String::new();
-        for id in execution_order(ctx, entry) {
-            let is_css = self.module(&id)?.is_some_and(|module| module.loader == Loader::Css);
-            if !is_css {
-                continue;
-            }
-            let sheet = css::bundle(self, &self.root, Path::new(&id), self.minify)
-                .with_context(|| id.clone())?;
-            let mut sheet_code = sheet.code;
-            for (placeholder, url, importer) in sheet.urls {
-                let (path, suffix) = split_url_suffix(&url);
-                let file = CssHost::resolve(self, &importer, path)?;
-                let module = self.module(&file.to_string_lossy())?.map(Cow::into_owned);
-                let source = match module.map(|module| module.content) {
-                    Some(Content::File(source)) => source,
-                    _ => bail!("`url({url})` must point to a binary asset"),
-                };
-                let reference = self.emit_file(ctx, &source, &file)?;
-                let name = ctx.get_file_name(&reference)?;
-                sheet_code = sheet_code.replace(&placeholder, &format!("{name}{suffix}"));
-            }
-            code.push_str(&sheet_code);
-            code.push('\n');
-        }
-        Ok(code)
-    }
+fn css_output(bundle: &Bundle) -> Result<css::Output> {
+    let minify = bundle.minify.options();
+    Ok(css::Output {
+        compress: minify.as_ref().is_some_and(|options| options.compress),
+        whitespace: minify.as_ref().is_some_and(|options| options.whitespace),
+        drop_legal_comments: minify.is_some_and(|options| !options.legal_comments),
+        browsers: css::browsers(&bundle.target)?,
+    })
+}
+
+/// Only code in chunks of its own can load styles, and only on a page. Tests with a simulated DOM
+/// have one that does not load files.
+fn splits_styles(bundle: &Bundle) -> bool {
+    bundle.format == Format::Esm
+        && bundle.platform != Platform::Node
+        && !bundle.single_file
+        && !bundle.allow_node_builtins
 }
 
 fn is_output_flat(bundle: &Bundle) -> bool {
@@ -679,31 +744,8 @@ fn npm_output(target: NpmTarget) -> HookResolveIdOutput {
     }
 }
 
-/// Post-order walk of the import graph: dependencies first, dynamic imports after static ones.
-fn execution_order(ctx: &PluginContext, entry: &str) -> Vec<String> {
-    let mut order = Vec::new();
-    let mut seen = HashSet::new();
-    let mut stack = vec![(entry.to_string(), false)];
-    while let Some((id, visited)) = stack.pop() {
-        if visited {
-            order.push(id);
-            continue;
-        }
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        stack.push((id.clone(), true));
-        if let Some(info) = ctx.get_module_info(&id) {
-            let imports = info.imported_ids.iter().chain(&info.dynamically_imported_ids);
-            let imports: Vec<_> = imports.map(|id| (id.to_string(), false)).collect();
-            stack.extend(imports.into_iter().rev());
-        }
-    }
-    order
-}
-
 /// Splits `font.woff#iefix` into the file and the part browsers interpret.
-fn split_url_suffix(url: &str) -> (&str, &str) {
+pub(crate) fn split_url_suffix(url: &str) -> (&str, &str) {
     url.split_at(url.find(['?', '#']).unwrap_or(url.len()))
 }
 
@@ -732,7 +774,11 @@ impl Plugin for Host {
     }
 
     fn register_hook_usage(&self) -> HookUsage {
-        HookUsage::ResolveId | HookUsage::Load | HookUsage::GenerateBundle
+        HookUsage::ResolveId
+            | HookUsage::Load
+            | HookUsage::ResolveFileUrl
+            | HookUsage::RenderChunk
+            | HookUsage::GenerateBundle
     }
 
     async fn resolve_id(
@@ -801,8 +847,7 @@ impl Plugin for Host {
             }
             (Content::Text(code, _), Loader::Json) => (code.clone(), ModuleType::Json, None),
             (Content::Text(..), Loader::Css) if args.id.ends_with(".module.css") => {
-                let sheet = css::bundle(self, &self.root, Path::new(args.id), self.minify)
-                    .with_context(|| args.id.to_string())?;
+                let sheet = self.stylesheet(args.id)?;
                 (css::classes_module(&sheet.classes), ModuleType::Js, None)
             }
             (Content::Text(..), Loader::Css) => (String::new(), ModuleType::Js, None),
@@ -831,31 +876,42 @@ impl Plugin for Host {
         Some(BEFORE_BUNDLE_PLUGINS)
     }
 
+    /// Rolldown finds files relative to `import.meta.url`, which scripts do not have.
+    async fn resolve_file_url(
+        &self,
+        _ctx: &PluginContext,
+        args: &HookResolveFileUrlArgs<'_>,
+    ) -> HookResolveFileUrlReturn {
+        let is_script = self.format == Format::Iife && self.platform != Platform::Node;
+        let path = serde_json::to_string(args.relative_path)?;
+        Ok(is_script.then(|| {
+            format!(
+                "new URL({path}, document.currentScript && document.currentScript.src || document.baseURI).href"
+            )
+        }))
+    }
+
+    async fn render_chunk(
+        &self,
+        ctx: &PluginContext,
+        args: &HookRenderChunkArgs<'_>,
+    ) -> HookRenderChunkReturn {
+        self.load_styles_first(ctx, args)
+    }
+
+    fn render_chunk_meta(&self) -> Option<PluginHookMeta> {
+        Some(BEFORE_BUNDLE_PLUGINS)
+    }
+
     async fn generate_bundle(
         &self,
         ctx: &PluginContext,
         args: &mut HookGenerateBundleArgs<'_>,
     ) -> HookNoopReturn {
-        let mut stylesheets = Vec::new();
-        for output in args.bundle.iter() {
-            let Output::Chunk(chunk) = output else {
-                continue;
-            };
-            let Some(entry) = chunk.facade_module_id.as_ref().filter(|_| chunk.is_entry) else {
-                continue;
-            };
-            let code = self.stylesheet(ctx, entry)?;
-            if !code.is_empty() {
-                stylesheets.push(Output::Asset(Arc::new(OutputAsset {
-                    names: vec![],
-                    original_file_names: vec![],
-                    filename: format!("{}.css", chunk.name).into(),
-                    source: StrOrBytes::Str(code),
-                })));
-            }
-        }
+        let styles = self.style_files(ctx, iter::empty())?;
+        self.output.set_stylesheets(&styles.entries);
         // Added directly rather than emitted, so later plugins see them.
-        args.bundle.extend(stylesheets);
+        args.bundle.extend(styles.outputs());
         Ok(())
     }
 

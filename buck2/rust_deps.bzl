@@ -32,6 +32,7 @@ _VERSIONS = {
     "serde_json": "1.0.157",
     "serde_yaml_ng": "0.10.0",
     "sha2": "0.11.3",
+    "string_wizard": "1.2.4",
     "tar": "0.4.47",
     "tempfile": "3.27.0",
     "tokio": "1.55.0",

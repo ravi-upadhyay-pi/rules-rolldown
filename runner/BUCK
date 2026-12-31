@@ -32,6 +32,8 @@ _DEPS = [
     "rolldown_sourcemap",
     "serde",
     "serde_json",
+    "sha2",
+    "string_wizard",
     "tempfile",
     "tokio",
 )
@@ -90,5 +92,6 @@ rust_library(
         "parity",
         "plugins",
         "static_files",
+        "styles",
     ]
 ]

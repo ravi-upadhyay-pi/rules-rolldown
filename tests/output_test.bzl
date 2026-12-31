@@ -6,6 +6,9 @@ load(
     "code_splitting",
     "entry_outputs",
     "filenames",
+    "html_error",
+    "html_options",
+    "html_page",
     "minify_options",
     "output_error",
     "output_fields",
@@ -22,6 +25,9 @@ def check_output_helpers():
     _output_fields_keep_explicit_values()
     _output_fields_lower_typed_options()
     _entry_outputs_follow_templates()
+    _entry_outputs_include_styles()
+    _html_error_explains_invalid_pages()
+    _html_options_leave_out_unset_entries()
 
 def _options(**overrides):
     options = {
@@ -87,6 +93,9 @@ def _output_error_explains_invalid_options():
         ("`[hash:x]` is not one of", {"filenames": filenames(asset = "[hash:x]")}),
         ("must end with `.js`", {"filenames": filenames(chunk = "[hash]")}),
         ("gives every file the same name", {"filenames": filenames(chunk = "chunk.mjs")}),
+        ("must end with `.css`", {"filenames": filenames(stylesheet = "[name]")}),
+        ("needs `[hash]`", {"filenames": filenames(stylesheet_chunk = "[name].css")}),
+        ("gives every file the same name", {"entries": ["a", "b"], "filenames": filenames(stylesheet = "main.css")}),
         ("gives every file the same name", {"entries": ["a", "b"], "filenames": filenames(entry = "main.mjs")}),
     ]:
         error = output_error(**_options(**overrides))
@@ -134,9 +143,33 @@ def _output_fields_lower_typed_options():
     assert_eq("file", output_fields(**_options(sourcemap = "file"))["sourcemap"])
 
 def _entry_outputs_follow_templates():
-    template = {"entry": "js/[name].js"}
-    assert_eq(["app.mjs"], entry_outputs("esm", ["app"], None, False, has_page = False))
-    assert_eq(["a.cjs", "b.cjs"], entry_outputs("cjs", ["a", "b"], None, "inline", has_page = False))
-    assert_eq(["app.js", "app.js.map"], entry_outputs("iife", ["app"], None, "file", has_page = False))
-    assert_eq(["js/app.js", "js/app.js.map", "index.html"], entry_outputs("esm", ["app"], template, True, has_page = True))
-    assert_eq([], entry_outputs("esm", ["app"], {"entry": "[name]-[hash:6].mjs"}, True, has_page = False))
+    template = {"entry": "js/[name].js", "stylesheet": None}
+    assert_eq(["app.mjs"], entry_outputs("esm", ["app"], None, False))
+    assert_eq(["a.cjs", "b.cjs"], entry_outputs("cjs", ["a", "b"], None, "inline"))
+    assert_eq(["app.js", "app.js.map"], entry_outputs("iife", ["app"], None, "file"))
+    assert_eq(["js/app.js", "js/app.js.map", "index.html"], entry_outputs("esm", ["app"], template, True, pages = ["index.html"]))
+    assert_eq([], entry_outputs("esm", ["app"], {"entry": "[name]-[hash:6].mjs", "stylesheet": None}, True))
+
+def _entry_outputs_include_styles():
+    hashed = {"entry": None, "stylesheet": "[name]-[hash].css"}
+    assert_eq(["a.mjs", "b.mjs", "a.css", "b.css"], entry_outputs("esm", ["a", "b"], None, False, stable_stylesheets = True))
+    assert_eq(["a.mjs"], entry_outputs("esm", ["a"], None, False))
+    assert_eq(["a.mjs"], entry_outputs("esm", ["a"], hashed, False, stable_stylesheets = True))
+
+def _html_error_explains_invalid_pages():
+    assert_eq(None, html_error({"index.html": html_page(), "admin/index.html": html_page(entries = ["admin"])}))
+    for text, pages in [
+        ("`pages` is empty", {}),
+        ("\"/index.html\" is not a path", {"/index.html": html_page()}),
+        ("\"index\" is not a path", {"index": html_page()}),
+        ("\"index.html\" needs `html_page(...)`", {"index.html": ["app"]}),
+        ("\"index.html\" has no `entries`", {"index.html": html_page(entries = [])}),
+    ]:
+        error = html_error(pages)
+        if error == None or text not in error:
+            fail("expected an error with {}, got {}".format(repr(text), repr(error)))
+
+def _html_options_leave_out_unset_entries():
+    options = html_options("/", {"index.html": html_page(), "admin.html": html_page("Admin", ["admin"])})
+    assert_eq({"title": "App"}, options["pages"]["index.html"])
+    assert_eq({"title": "Admin", "entries": ["admin"]}, options["pages"]["admin.html"])

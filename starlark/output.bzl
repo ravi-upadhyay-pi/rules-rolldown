@@ -130,7 +130,7 @@ def code_splitting(
         include_dependencies_recursively = include_dependencies_recursively,
     )
 
-def filenames(entry = None, chunk = None, asset = None):
+def filenames(entry = None, chunk = None, asset = None, stylesheet = None, stylesheet_chunk = None):
     """Templates of output paths, for `filenames`.
 
     Args:
@@ -138,8 +138,50 @@ def filenames(entry = None, chunk = None, asset = None):
         May contain `[hash]`, or `[hash:6]` for a shorter one.
       chunk: Path of other JavaScript, with the same placeholders.
       asset: Path of a copied file, which may also contain `[ext]`, or `[extname]` with the dot.
+      stylesheet: Path of the CSS of an entry; `[name].css` by default.
+      stylesheet_chunk: Path of CSS that entries share or that dynamic imports load, with a `[hash]`.
     """
-    return struct(kind = "filenames", entry = entry, chunk = chunk, asset = asset)
+    return struct(
+        kind = "filenames",
+        entry = entry,
+        chunk = chunk,
+        asset = asset,
+        stylesheet = stylesheet,
+        stylesheet_chunk = stylesheet_chunk,
+    )
+
+def html_page(title = "App", entries = None, template = None):
+    """A page of a bundle, for `pages` of `html_plugin`.
+
+    Args:
+      title: Title of the page.
+      entries: Output names of the entries to load; all by default.
+      template: Page to add tags to instead of an empty one; it must contain `</head>`.
+    """
+    return struct(kind = "html_page", title = title, entries = entries, template = template)
+
+def html_error(pages):
+    """Returns why `pages`, output path to `html_page`, are invalid, or `None`."""
+    if not pages:
+        return "`pages` is empty"
+    for path, page in pages.items():
+        if not _is_output_path(path) or not path.endswith(".html"):
+            return "%r is not a path of an `.html` file inside the output" % path
+        if type(page) != "struct" or getattr(page, "kind", None) != "html_page":
+            return "%r needs `html_page(...)`" % path
+        if page.entries == []:
+            return "%r has no `entries`" % path
+    return None
+
+def html_options(public_path, pages):
+    """Options of the built-in `html` plugin, which finds templates by the path of the page."""
+    return {
+        "public_path": public_path,
+        "pages": {
+            path: {"title": page.title} | ({} if page.entries == None else {"entries": page.entries})
+            for path, page in pages.items()
+        },
+    }
 
 def static_files_error(static_files):
     """Returns why `static_files`, output path to source, has invalid keys, or `None`."""
@@ -236,7 +278,7 @@ def _code_splitting_error(splitting):
 def _filenames_error(filenames, entries, is_single):
     if is_single and filenames["chunk"]:
         return "%s puts all code in one file, so `filenames(chunk = ...)` has no effect" % is_single
-    for name in ["entry", "chunk", "asset"]:
+    for name in ["entry", "chunk", "asset", "stylesheet", "stylesheet_chunk"]:
         template = filenames[name]
         if template == None:
             continue
@@ -250,10 +292,14 @@ def _filenames_error(filenames, entries, is_single):
             is_valid = base in allowed and (not length or (base == "hash" and length.isdigit()))
             if not is_valid:
                 return "%s: `[%s]` is not one of %s" % (owner, placeholder, ", ".join(["`[%s]`" % item for item in allowed]))
-        if name != "asset" and not any([template.endswith(extension) for extension in _CODE_EXTENSIONS]):
-            return "%s must end with %s" % (owner, ", ".join(["`%s`" % extension for extension in _CODE_EXTENSIONS]))
-        has_name = "name" in placeholders or any([item.startswith("hash") for item in placeholders])
-        if not has_name and (name != "entry" or len(entries) > 1):
+        extensions = {"asset": [""], "chunk": _CODE_EXTENSIONS, "entry": _CODE_EXTENSIONS}.get(name, [".css"])
+        if not any([template.endswith(extension) for extension in extensions]):
+            return "%s must end with %s" % (owner, ", ".join(["`%s`" % extension for extension in extensions]))
+        has_hash = any([item.startswith("hash") for item in placeholders])
+        if name == "stylesheet_chunk" and not has_hash:
+            return owner + " needs `[hash]`, as several files can have the same name"
+        has_name = "name" in placeholders or has_hash
+        if not has_name and (name not in ["entry", "stylesheet"] or len(entries) > 1):
             return owner + " gives every file the same name; add `[name]` or `[hash]`"
     return None
 
@@ -299,7 +345,7 @@ def _without_kind(options):
         return options
     return {name: value for name, value in options.items() if name != "kind" and value != None}
 
-def entry_outputs(format, entries, filenames, sourcemap, has_page):
+def entry_outputs(format, entries, filenames, sourcemap, stable_stylesheets = False, pages = []):
     """Output files whose paths are known before building, such as `app.mjs`.
 
     Args:
@@ -307,10 +353,14 @@ def entry_outputs(format, entries, filenames, sourcemap, has_page):
       entries: Names of the entries.
       filenames: See `output_error`.
       sourcemap: See `output_error`.
-      has_page: Whether a plugin writes `index.html`.
+      stable_stylesheets: Whether every entry has a stylesheet, even if it is empty.
+      pages: Pages that a plugin writes.
     """
     extension = {"cjs": "cjs", "esm": "mjs", "iife": "js"}[format]
     template = (filenames and filenames["entry"]) or "[name]." + extension
     scripts = [] if "[hash" in template else [template.replace("[name]", entry) for entry in entries]
     maps = [script + ".map" for script in scripts] if sourcemap in [True, "file", "hidden"] else []
-    return scripts + maps + (["index.html"] if has_page else [])
+    style_template = (filenames and filenames["stylesheet"]) or "[name].css"
+    has_known_styles = stable_stylesheets and "[hash" not in style_template
+    styles = [style_template.replace("[name]", entry) for entry in entries] if has_known_styles else []
+    return {path: None for path in scripts + maps + styles + list(pages)}.keys()
