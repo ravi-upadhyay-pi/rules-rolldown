@@ -3,7 +3,7 @@
 load("//starlark:core.bzl", "bundle_spec", "emit_options", "library_spec", "plugins_error", "prebundled_spec", "test_entries", "test_platform")
 load("//starlark:output.bzl", "dev_plugins", "entry_outputs", "output_error", "output_fields", "static_files_error")
 load(
-    "//weld:library.bzl",
+    "//rules:library.bzl",
     "TYPECHECK_ATTRS",
     "imports_validation",
     "library_info",
@@ -11,9 +11,9 @@ load(
     "tsconfig_options",
     "typecheck_validations",
 )
-load("//weld:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos", "plugin_uses", "select_runner")
-load("//weld:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path", "unique_artifact_map")
-load("//weld:toolchain.bzl", "DEFAULT_PATH", "RolldownToolchainInfo", "node_action_env", "rolldown_toolchain_dep")
+load("//rules:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos", "plugin_uses", "select_runner")
+load("//rules:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path", "unique_artifact_map")
+load("//rules:toolchain.bzl", "DEFAULT_PATH", "RolldownToolchainInfo", "node_action_env", "rolldown_toolchain_dep")
 
 _BUNDLE_OPTIONS = ["url_assets", "lazy_barrel", "fail_on_warnings", "single_file", "stable_stylesheets", "strict_execution_order"]
 

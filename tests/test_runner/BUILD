@@ -1,7 +1,7 @@
 load("@third_party//rust_rules:defs.bzl", "rust_test")
 load("//:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_test", "tsconfig")
 load("//tests:staged_dir.bzl", "staged_dir")
-load("//weld:rust_deps.bzl", "rust_deps")
+load("//rules:rust_deps.bzl", "rust_deps")
 
 _NODE_TYPES = ["//examples/basic_app:@types__node"]
 

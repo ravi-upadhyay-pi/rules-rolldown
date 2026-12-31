@@ -3,9 +3,9 @@
 load("@third_party//rust_rules:defs.bzl", "RustInfo", "RustLinkInfo", "rust_library")
 load("//starlark:core.bzl", "MODES", "plugin_error", "plugin_use", "plugins_error")
 load("//starlark:output.bzl", "html_error", "html_options", "html_page")
-load("//weld:providers.bzl", "NpmPackageInfo", "RolldownInfo", "RolldownPluginInfo", "TsConfigInfo", "label_id", "unique_artifact_map")
-load("//weld:runner.bzl", "plugin_deps")
-load("//weld:toolchain.bzl", "RolldownToolchainInfo")
+load("//rules:providers.bzl", "NpmPackageInfo", "RolldownInfo", "RolldownPluginInfo", "TsConfigInfo", "label_id", "unique_artifact_map")
+load("//rules:runner.bzl", "plugin_deps")
+load("//rules:toolchain.bzl", "RolldownToolchainInfo")
 
 # Attributes of rules that attach plugins.
 PLUGIN_ATTRS = {

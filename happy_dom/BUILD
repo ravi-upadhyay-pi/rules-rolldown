@@ -3,7 +3,7 @@ load(":npm_lock.json", lock = "value")
 
 rolldown_bundle(
     name = "happy_dom",
-    _toolchain = "@rules_rolldown//weld:rolldown",
+    _toolchain = "@rules_rolldown//rules:rolldown",
     entry = ":run",
     platform = "node",
     visibility = ["PUBLIC"],
@@ -12,7 +12,7 @@ rolldown_bundle(
 rolldown_lib(
     name = "run",
     srcs = ["run.ts"],
-    _toolchain = "@rules_rolldown//weld:rolldown",
+    _toolchain = "@rules_rolldown//rules:rolldown",
     platforms = ["node"],
     tsconfig = ":tsconfig",
     types = [":@types__node"],

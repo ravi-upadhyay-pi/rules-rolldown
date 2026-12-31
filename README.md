@@ -508,7 +508,7 @@ repo-qualified.
 | Directory | Contents |
 |---|---|
 | `starlark/` | Logic behind the rules, using no build-system functions |
-| `weld/` | The rules |
+| `rules/` | The rules |
 | `cli/` | The stock runner binary |
 | `runner/` | Compiling, checking, linking, serving, and testing |
 | `plugin_api/` | What plugins are written against |

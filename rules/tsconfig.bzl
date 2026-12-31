@@ -1,7 +1,7 @@
 """The Weld `tsconfig` rule."""
 
 load("//starlark:core.bzl", "CHECK_OPTIONS", "EMIT_OPTIONS", "merge_tsconfig")
-load("//weld:providers.bzl", "TsConfigInfo", "label_id")
+load("//rules:providers.bzl", "TsConfigInfo", "label_id")
 
 def _tsconfig_impl(ctx):
     parent = ctx.attrs.extends

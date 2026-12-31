@@ -1,5 +1,5 @@
 load("@third_party//rust_rules:defs.bzl", "rust_library", "rust_test")
-load("//weld:rust_deps.bzl", "rust_deps")
+load("//rules:rust_deps.bzl", "rust_deps")
 
 _SRCS = glob(["src/*.rs"]) + ["src/dev.html", "src/hmr.js"]
 

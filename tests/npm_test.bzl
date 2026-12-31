@@ -1,6 +1,6 @@
-"""Load-time tests for the label and argument helpers in `//weld:npm.bzl`."""
+"""Load-time tests for the label and argument helpers in `//rules:npm.bzl`."""
 
-load("//weld:npm.bzl", "dep_id", "npm_directory_files", "npm_target_name", "package_label", "validate_npm_lib")
+load("//rules:npm.bzl", "dep_id", "npm_directory_files", "npm_target_name", "package_label", "validate_npm_lib")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_npm_helpers():

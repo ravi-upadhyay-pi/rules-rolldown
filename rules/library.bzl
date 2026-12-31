@@ -13,9 +13,9 @@ load(
     "surface",
     "typecheck_spec",
 )
-load("//weld:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos", "plugin_uses", "select_runner")
-load("//weld:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "TsConfigInfo", "label_id", "linkable", "owned_path", "unique_artifact_map")
-load("//weld:toolchain.bzl", "RolldownToolchainInfo", "node_action_env", "rolldown_toolchain_dep")
+load("//rules:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos", "plugin_uses", "select_runner")
+load("//rules:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "TsConfigInfo", "label_id", "linkable", "owned_path", "unique_artifact_map")
+load("//rules:toolchain.bzl", "RolldownToolchainInfo", "node_action_env", "rolldown_toolchain_dep")
 
 # Attributes of rules that type-check their sources.
 TYPECHECK_ATTRS = {

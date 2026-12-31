@@ -97,7 +97,7 @@ x = read_root_config("a", "b")
 fn find_problems_outside_load_reports_label() {
     // Arrange: a portable load followed by loads of an adapter and of the prelude.
     let source = r#"load("//starlark:core.bzl", "a")
-load("//weld:defs.bzl", "b")
+load("//rules:defs.bzl", "b")
 load("@prelude//:rules.bzl", "c")
 "#;
 
@@ -108,7 +108,7 @@ load("@prelude//:rules.bzl", "c")
     assert_eq!(
         problems,
         [
-            "npm.bzl:2: `//weld:defs.bzl` is outside `//starlark:`",
+            "npm.bzl:2: `//rules:defs.bzl` is outside `//starlark:`",
             "npm.bzl:3: `@prelude//:rules.bzl` is outside `//starlark:`",
         ]
     );

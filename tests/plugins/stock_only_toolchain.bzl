@@ -1,6 +1,6 @@
 """A toolchain for checking that targets do not use its custom runner."""
 
-load("//weld:toolchain.bzl", "RolldownToolchainInfo")
+load("//rules:toolchain.bzl", "RolldownToolchainInfo")
 
 def _stock_only_toolchain_impl(ctx):
     base = ctx.attrs.base[RolldownToolchainInfo]

@@ -1,10 +1,10 @@
-"""Load-time tests for `//weld:providers.bzl` and `//weld:runner.bzl` plugin validation."""
+"""Load-time tests for `//rules:providers.bzl` and `//rules:runner.bzl` plugin validation."""
 
 load("//starlark:output.bzl", "code_splitting", "filenames", "minify_options")
-load("//weld:bundle.bzl", "encode_bundle_options")
-load("//weld:library.bzl", "library_source_paths", "unique_surfaces")
-load("//weld:providers.bzl", "owned_path", "unique_artifact_map")
-load("//weld:runner.bzl", "runner_plugins_error")
+load("//rules:bundle.bzl", "encode_bundle_options")
+load("//rules:library.bzl", "library_source_paths", "unique_surfaces")
+load("//rules:providers.bzl", "owned_path", "unique_artifact_map")
+load("//rules:runner.bzl", "runner_plugins_error")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_provider_helpers():

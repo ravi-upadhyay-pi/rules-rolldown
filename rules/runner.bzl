@@ -2,8 +2,8 @@
 
 load("@third_party//rust_rules:defs.bzl", "rust_binary")
 load("//starlark:core.bzl", "render_runner_main")
-load("//weld:providers.bzl", "RolldownPluginInfo", "label_id")
-load("//weld:rust_deps.bzl", "rust_deps")
+load("//rules:providers.bzl", "RolldownPluginInfo", "label_id")
+load("//rules:rust_deps.bzl", "rust_deps")
 
 # Explicit repo names work both here and in downstream repositories.
 _PLUGIN_SDK = "@rules_rolldown//:plugin_sdk"

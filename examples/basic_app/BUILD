@@ -13,7 +13,7 @@ load(
     "rolldown_toolchain",
     "tsconfig",
 )
-load("//weld:rust_deps.bzl", "rust_deps")
+load("//rules:rust_deps.bzl", "rust_deps")
 load(":npm_lock.json", lock = "value")
 
 npm_packages(lock)

@@ -1,4 +1,4 @@
-load("//weld:toolchain.bzl", "rolldown_toolchain")
+load("//rules:toolchain.bzl", "rolldown_toolchain")
 
 # Default toolchain backed by the stock runner (banner and html plugins only) and embedded type checker.
 rolldown_toolchain(

@@ -1,7 +1,7 @@
 """Public Weld rules, loaded as `//:defs.bzl`."""
 
 load(
-    "//weld:defs.bzl",
+    "//rules:defs.bzl",
     _banner_plugin = "banner_plugin",
     _chunk_group = "chunk_group",
     _code_splitting = "code_splitting",

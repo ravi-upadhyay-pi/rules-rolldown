@@ -1,7 +1,7 @@
 """Weld toolchain for resolving the Rolldown runner, type checker, and Node.js runtime across a repository."""
 
-load("//weld:providers.bzl", "TsConfigInfo")
-load("//weld:runner.bzl", "rolldown_runner")
+load("//rules:providers.bzl", "TsConfigInfo")
+load("//rules:runner.bzl", "rolldown_runner")
 
 DEFAULT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
@@ -135,7 +135,7 @@ def rolldown_toolchain_dep():
         if err:
             fail(err)
     return attrs.toolchain_dep(
-        default = configured or "@rules_rolldown//weld:rolldown",
+        default = configured or "@rules_rolldown//rules:rolldown",
         providers = [RolldownToolchainInfo],
     )
 

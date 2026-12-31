@@ -1,6 +1,6 @@
-"""Load-time tests for the target-qualification and Node config helpers in `//weld:toolchain.bzl`."""
+"""Load-time tests for the target-qualification and Node config helpers in `//rules:toolchain.bzl`."""
 
-load("//weld:toolchain.bzl", "parse_node_config", "validate_repo_qualified_target")
+load("//rules:toolchain.bzl", "parse_node_config", "validate_repo_qualified_target")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_toolchain_helpers():

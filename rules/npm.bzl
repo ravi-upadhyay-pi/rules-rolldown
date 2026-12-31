@@ -2,8 +2,8 @@
 
 load("//starlark:core.bzl", "npm_spec", _dep_ids = "dep_ids")
 load("//starlark:npm.bzl", "npm_transitive")
-load("//weld:library.bzl", "library_info")
-load("//weld:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "label_id", "linkable")
+load("//rules:library.bzl", "library_info")
+load("//rules:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "label_id", "linkable")
 
 def npm_directory_files(owner, package_json_path, package_json, srcs):
     """Maps checked-in package files relative to `package_json`, rejecting bad prefixes or collisions."""
