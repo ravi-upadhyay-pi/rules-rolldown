@@ -145,20 +145,18 @@ def _rolldown_dev_impl(ctx):
         RunInfo(args = cmd_args(bundle.runner, "serve", "--bundle", out, "--base", bundle.base)),
     ]
 
+def _watched_spec(ctx, spec):
+    """Writes `spec` for a program that watches it. Building the target updates a running one."""
+    # A path without a content hash, so that a rebuild replaces the file.
+    out = ctx.actions.declare_output("watched.json", has_content_based_path = False)
+    file = ctx.actions.write_json(out.as_output(), spec, with_inputs = True)
+    return DefaultInfo(default_outputs = [out], other_outputs = [file]), file
+
 def _rolldown_dev_watch_impl(ctx):
     bundle = _bundle(ctx, raw = True, dev = True)
-    # A path without a content hash, so that a rebuild replaces the file the server is watching.
-    dev_json = ctx.actions.declare_output("dev.json", has_content_based_path = False)
-    spec_file = ctx.actions.write_json(
-        dev_json.as_output(),
-        bundle.spec,
-        with_inputs = True,
-    )
-    return [
-        # Building the target updates a server that is already running.
-        DefaultInfo(default_outputs = [dev_json], other_outputs = [spec_file]),
-        RunInfo(args = cmd_args(bundle.runner, "dev", "--spec", spec_file, "--base", bundle.base)),
-    ]
+    default_info, spec_file = _watched_spec(ctx, bundle.spec)
+    command = cmd_args(bundle.runner, "dev", "--spec", spec_file, "--base", bundle.base)
+    return [default_info, RunInfo(args = command)]
 
 _ATTRS = PLUGIN_ATTRS | {
     "entries": attrs.dict(attrs.string(), attrs.dep(providers = [RolldownInfo])),
@@ -240,7 +238,8 @@ def rolldown_bundle(name, entry = None, entries = {}, force_raw = False, **kwarg
         _rolldown_dev(name = name + "_dev", **kwargs)
         _rolldown_dev_watch(name = name + "_dev_watch", **kwargs)
 
-def _rolldown_test_impl(ctx):
+def _test(ctx, raw):
+    """The spec of a test's bundle, the runner for it, the options to run it, and its validations."""
     id = label_id(ctx.label)
     platform = test_platform(id, ctx.attrs.env, ctx.attrs.screenshot)
     plugins = plugin_infos(ctx)
@@ -287,51 +286,40 @@ def _rolldown_test_impl(ctx):
         fail("%s: no file in `srcs` is called `*.test.*`" % id)
     info = library_info(ctx, library, deps, library_plugins, types = ctx.attrs.types)
     associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates]
-    link = _link(ctx, [info], ctx.attrs.mode, ctx.attrs.force_raw, plugins)
-    # Terminal test bundles have no downstream consumers, so skip uploading them to remote cache.
-    bundle = _run_bundle(
-        ctx,
-        link.runner,
-        bundle_spec(
-            label = id,
-            entries = entries,
-            libraries = link.libraries,
-            platform = platform,
+    link = _link(ctx, [info], ctx.attrs.mode, raw, plugins)
+    spec = bundle_spec(
+        label = id,
+        entries = entries,
+        libraries = link.libraries,
+        platform = platform,
+        mode = ctx.attrs.mode,
+        plugins = plugin_uses(ctx, "bundle", bundle_plugins),
+        output = output_fields(
             mode = ctx.attrs.mode,
-            plugins = plugin_uses(ctx, "bundle", bundle_plugins),
-            output = output_fields(
-                mode = ctx.attrs.mode,
-                platform = platform,
-                minify = False,
-                sourcemap = True,
-                code_splitting = None,
-                filenames = None,
-                keep_names = None,
-                entry_exports = None,
-            ),
-            static_files = ctx.attrs.static_files,
-            associates = associates,
-            allow_node_builtins = allow_node_builtins,
-            omit_css = ctx.attrs.omit_css,
+            platform = platform,
+            minify = False,
+            sourcemap = True,
+            code_splitting = None,
+            filenames = None,
+            keep_names = None,
+            entry_exports = None,
         ),
-        allow_cache_upload = False,
+        static_files = ctx.attrs.static_files,
+        associates = associates,
+        allow_node_builtins = allow_node_builtins,
+        omit_css = ctx.attrs.omit_css,
     )
     toolchain = ctx.attrs._toolchain[RolldownToolchainInfo]
-    command = cmd_args(
-        link.runner,
-        ["test", "--env", ctx.attrs.env, "--bundle"],
-        bundle,
-    )
+    options = cmd_args("--env", ctx.attrs.env)
     # Only attach `--node` for Node-backed test environments so browser tests and non-test
     # builds never download or materialize a hermetic Node.js binary.
     if ctx.attrs.env != "browser":
-        command.add("--node", toolchain.node)
+        options.add("--node", toolchain.node)
     if ctx.attrs.env == "happy-dom":
         dom = ctx.attrs._dom[DefaultInfo].default_outputs[0]
-        command.add("--dom", cmd_args(dom, format = "{}/happy_dom.mjs"))
+        options.add("--dom", cmd_args(dom, format = "{}/happy_dom.mjs"))
     if ctx.attrs.screenshot:
-        command.add("--screenshot")
-    command.add(entries.keys())
+        options.add("--screenshot")
     validations = [imports_validation(
         ctx,
         link.runner,
@@ -341,29 +329,48 @@ def _rolldown_test_impl(ctx):
         allow_node_builtins = allow_node_builtins,
     )]
     validations += typecheck_validations(ctx, info, tsconfig, [platform], plugins, associates)
+    return struct(
+        runner = link.runner,
+        spec = spec,
+        entries = entries.keys(),
+        options = options,
+        validations = validations,
+    )
+
+def _rolldown_test_impl(ctx):
+    test = _test(ctx, ctx.attrs.force_raw)
+    # Terminal test bundles have no downstream consumers, so skip uploading them to remote cache.
+    bundle = _run_bundle(ctx, test.runner, test.spec, allow_cache_upload = False)
+    command = cmd_args(test.runner, "test", "--bundle", bundle, test.options, test.entries)
     return [
         DefaultInfo(default_output = bundle),
         RunInfo(args = command),
         ExternalRunnerTestInfo(type = "custom", command = [command]),
-        ValidationInfo(validations = validations),
+        ValidationInfo(validations = test.validations),
     ]
 
-_rolldown_test = rule(
-    impl = _rolldown_test_impl,
-    attrs = PLUGIN_ATTRS | TYPECHECK_ATTRS | {
-        "srcs": attrs.list(attrs.source()),
-        "deps": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
-        "associates": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
-        "env": attrs.string(default = "happy-dom"),
-        "omit_css": attrs.bool(default = False),
-        "screenshot": attrs.bool(default = False),
-        "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
-        "mode": attrs.string(default = "development"),
-        "force_raw": attrs.bool(default = False),
-        "_toolchain": rolldown_toolchain_dep(),
-        "_dom": attrs.exec_dep(default = "//happy_dom:happy_dom"),
-    },
-)
+def _rolldown_test_watch_impl(ctx):
+    test = _test(ctx, raw = True)
+    default_info, spec_file = _watched_spec(ctx, test.spec)
+    command = cmd_args(test.runner, "watch-tests", "--spec", spec_file, test.options)
+    return [default_info, RunInfo(args = command)]
+
+_TEST_ATTRS = PLUGIN_ATTRS | TYPECHECK_ATTRS | {
+    "srcs": attrs.list(attrs.source()),
+    "deps": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
+    "associates": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
+    "env": attrs.string(default = "happy-dom"),
+    "omit_css": attrs.bool(default = False),
+    "screenshot": attrs.bool(default = False),
+    "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
+    "mode": attrs.string(default = "development"),
+    "force_raw": attrs.bool(default = False),
+    "_toolchain": rolldown_toolchain_dep(),
+    "_dom": attrs.exec_dep(default = "//happy_dom:happy_dom"),
+}
+
+_rolldown_test = rule(impl = _rolldown_test_impl, attrs = _TEST_ATTRS)
+_rolldown_test_watch = rule(impl = _rolldown_test_watch_impl, attrs = _TEST_ATTRS)
 
 def rolldown_test(name, srcs, force_raw = False, **kwargs):
     """Runs each `*.test.*` file in `srcs` after linking them into a test bundle.
@@ -375,10 +382,10 @@ def rolldown_test(name, srcs, force_raw = False, **kwargs):
     Each of `plugins` applies to the test's own `srcs`, to the bundle, or to both, according to its
     `scope`. `runner`, `tsconfig`, `typecheck`, and `types` work as in `rolldown_lib`.
     `omit_css` leaves out stylesheets, for tests that do not look at styles.
+
+    `buck2 run :ui_test_watch` runs the tests of `:ui_test` again after every edit. It does not check
+    imports and types.
     """
-    _rolldown_test(
-        name = name,
-        srcs = srcs,
-        force_raw = force_raw or _force_raw(),
-        **kwargs
-    )
+    kwargs |= {"srcs": srcs, "force_raw": force_raw or _force_raw()}
+    _rolldown_test(name = name, **kwargs)
+    _rolldown_test_watch(name = name + "_watch", **kwargs)

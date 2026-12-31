@@ -135,6 +135,7 @@ rolldown_bundle(
 rolldown_lib(
     name = "plain",
     srcs = ["plain.ts"],
+    types = ["//hot_types:hot_types"],
 )
 
 rolldown_lib(

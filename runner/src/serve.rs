@@ -5,6 +5,7 @@ use anyhow::Result;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::thread;
 
@@ -34,11 +35,18 @@ pub enum Response {
     NotFound,
 }
 
-/// Calls `respond` for every request, several at once.
-pub fn serve(listener: &TcpListener, respond: impl Fn(&Request) -> Response + Sync) -> Result<()> {
+/// Calls `respond` for every request, several at once, until a connection arrives while `is_over`.
+pub fn serve(
+    listener: &TcpListener,
+    is_over: &AtomicBool,
+    respond: impl Fn(&Request) -> Response + Sync,
+) -> Result<()> {
     thread::scope(|scope| {
         for stream in listener.incoming() {
             let stream = stream?;
+            if is_over.load(Ordering::Relaxed) {
+                break;
+            }
             // Browsers open spare connections and drop others, so each gets a thread and a failed
             // exchange is not an error.
             scope.spawn(|| answer(stream, &respond));

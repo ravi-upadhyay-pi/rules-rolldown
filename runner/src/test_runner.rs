@@ -1,27 +1,31 @@
 //! Runs linked test bundles in Node, in Node with a simulated DOM, or in a real browser.
 
+use crate::engine::{Engine, Event};
+use crate::link::write;
+use crate::manifest::{Bundle, read_json};
+use crate::plugin::Registry;
 use crate::serve::{Response, serve};
-use anyhow::{Context, Result, bail, ensure};
+use crate::watch::{Watcher, watch};
+use anyhow::{Context, Error, Result, bail, ensure};
 use clap::{Args, ValueEnum};
+use rolldown_common::Output;
 use rolldown_sourcemap::SourceMap;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread;
+use std::process::{self, Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-#[derive(Args)]
-pub struct TestArgs {
-    /// Directory written by `bundle`.
-    #[arg(long)]
-    bundle: PathBuf,
+#[derive(Args, Clone)]
+pub struct TestOptions {
     /// Entry names to run, in order.
     entries: Vec<String>,
     #[arg(long, value_enum)]
@@ -76,82 +80,257 @@ try {
 }
 "#;
 
-/// Runs each entry; it passes when its module finishes loading, and nothing is thrown or rejected
-/// without being handled.
-pub fn test(args: &TestArgs) -> Result<()> {
+/// Runs each entry of a linked bundle; it passes when its module finishes loading, and nothing is
+/// thrown or rejected without being handled.
+pub fn test(bundle: &Path, options: &TestOptions) -> Result<()> {
+    run_all(&Run { bundle, options, is_cancelled: &AtomicBool::new(false) })
+}
+
+/// One run of a bundle's tests.
+struct Run<'a> {
+    /// Directory with the linked bundle.
+    bundle: &'a Path,
+    options: &'a TestOptions,
+    /// Set to stop what is running.
+    is_cancelled: &'a AtomicBool,
+}
+
+impl Run<'_> {
+    /// Runs a program until it exits or the run is cancelled.
+    fn wait(&self, child: &mut Child) -> Result<ExitStatus> {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            self.check(child)?;
+            thread::sleep(WAIT_INTERVAL);
+        }
+    }
+
+    /// Fails, and stops `child`, if the run is cancelled.
+    fn check(&self, child: &mut Child) -> Result<()> {
+        if self.is_cancelled.load(Ordering::Relaxed) {
+            child.kill()?;
+            child.wait()?;
+            bail!("cancelled");
+        }
+        Ok(())
+    }
+}
+
+/// Runs the tests of the bundle described by `spec`, and again after every change. Without entries in
+/// `options` it runs all.
+pub fn watch_tests(
+    root: &Path,
+    spec: &Path,
+    registry: &Registry,
+    options: TestOptions,
+) -> Result<()> {
+    let bundle = read_json(spec)?;
+    let tests =
+        Tests { root: root.into(), options, engine: Mutex::default(), running: Mutex::default() };
+    watch(root, spec, registry, bundle, &tests)
+}
+
+struct Tests {
+    root: PathBuf,
+    options: TestOptions,
+    /// Links again until it is dropped.
+    engine: Mutex<Option<Engine>>,
+    running: Mutex<Option<Running>>,
+}
+
+/// A run in a thread of its own. Dropping it stops the run.
+struct Running {
+    is_cancelled: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.is_cancelled.store(true, Ordering::Relaxed);
+        self.thread.take().map(JoinHandle::join);
+    }
+}
+
+impl Tests {
+    /// Stops the last run, whose code is outdated, and starts one with `outputs`.
+    fn run(&self, bundle: &Bundle, outputs: &[Output]) -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        write(&self.root, bundle, outputs, directory.path())?;
+        let is_cancelled = Arc::new(AtomicBool::new(false));
+        let (mut options, cancelled) = (self.options.clone(), Arc::clone(&is_cancelled));
+        if options.entries.is_empty() {
+            options.entries = bundle.entries.keys().cloned().collect();
+        }
+        self.stop();
+        let thread = thread::spawn(move || {
+            let run = Run { bundle: directory.path(), options: &options, is_cancelled: &cancelled };
+            let result = run_all(&run);
+            if cancelled.load(Ordering::Relaxed) {
+                return;
+            }
+            match result {
+                Ok(()) => {
+                    let count = options.entries.len();
+                    println!("{count} of {count} tests passed, waiting for changes")
+                }
+                Err(error) => println!("{error:#}, waiting for changes"),
+            }
+        });
+        *self.running() = Some(Running { is_cancelled, thread: Some(thread) });
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.running().take();
+    }
+
+    fn running(&self) -> MutexGuard<'_, Option<Running>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn fail(&self, error: &Error) {
+        self.stop();
+        println!("{error:#}\nnothing to run, waiting for changes");
+    }
+}
+
+impl Watcher for Tests {
+    fn is_hot(&self, _bundle: &Bundle) -> bool {
+        false
+    }
+
+    fn restart(&self) {
+        *self.engine.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn start(&self, engine: Result<Engine>) {
+        match engine {
+            Ok(engine) => {
+                *self.engine.lock().unwrap_or_else(PoisonError::into_inner) = Some(engine);
+            }
+            Err(error) => self.fail(&error),
+        }
+    }
+
+    fn handle(&self, bundle: &Bundle, event: Event) {
+        let Event::Linked(linked) = event else {
+            return;
+        };
+        let started = linked.and_then(|linked| self.run(bundle, &linked.outputs));
+        if let Err(error) = started {
+            self.fail(&error);
+        }
+    }
+}
+
+fn run_all(run: &Run) -> Result<()> {
+    let args = run.options;
     ensure!(
         args.env == Environment::Browser || !args.screenshot,
         "screenshots need `env = \"browser\"`"
     );
     if args.env == Environment::HappyDom {
-        return run_in_dom(args);
+        return run_in_dom(run);
     }
-    let run = if args.env == Environment::Node { run_in_node } else { run_in_browser };
-    let failed = args.entries.iter().filter(|entry| match run(args, entry) {
-        Ok(()) => false,
-        Err(error) => {
-            eprintln!("{error:#}");
-            true
+    let start = if args.env == Environment::Node { run_in_node } else { run_in_browser };
+    let mut failed = 0;
+    for entry in &args.entries {
+        if run.is_cancelled.load(Ordering::Relaxed) {
+            break;
         }
-    });
-    match failed.count() {
+        match start(run, entry) {
+            Ok(()) => {}
+            Err(_) if run.is_cancelled.load(Ordering::Relaxed) => break,
+            Err(error) => {
+                eprintln!("{error:#}");
+                failed += 1;
+            }
+        }
+    }
+    match failed {
         0 => Ok(()),
         failed => bail!("{failed} of {} tests failed", args.entries.len()),
     }
 }
 
 /// Node with stacks that name the original files.
-fn node(args: &TestArgs) -> Command {
+fn node(args: &TestOptions) -> Command {
     let mut command = Command::new(&args.node);
     command.arg("--enable-source-maps");
     command
 }
 
-fn run_in_node(args: &TestArgs, entry: &str) -> Result<()> {
-    let test = fs::canonicalize(args.bundle.join(format!("{entry}.mjs")))?;
+fn run_in_node(run: &Run, entry: &str) -> Result<()> {
+    let args = run.options;
+    let test = fs::canonicalize(run.bundle.join(format!("{entry}.mjs")))?;
     let mut command = node(args);
     command.args(["--input-type=module", "--eval", RUN_IN_NODE]);
     command.arg(test);
-    let status = command.status();
-    let status = status.with_context(|| format!("running {}", args.node.display()))?;
+    let child = command.spawn();
+    let status =
+        run.wait(&mut child.with_context(|| format!("running {}", args.node.display()))?)?;
     ensure!(status.success(), "{entry} failed: {status}");
     Ok(())
 }
 
 /// One process runs every entry, as each gets a context of its own.
-fn run_in_dom(args: &TestArgs) -> Result<()> {
+fn run_in_dom(run: &Run) -> Result<()> {
+    let args = run.options;
     let dom = args.dom.as_ref().context("`--env happy-dom` needs `--dom`")?;
     let mut command = node(args);
     // The script loads tests as modules of another context.
     command.args(["--experimental-vm-modules", "--disable-warning=ExperimentalWarning"]);
-    command.arg(dom).arg(fs::canonicalize(&args.bundle)?).args(&args.entries);
-    let status = command.status();
-    let status = status.with_context(|| format!("running {}", args.node.display()))?;
+    command.arg(dom).arg(fs::canonicalize(run.bundle)?).args(&args.entries);
+    let child = command.spawn();
+    let status =
+        run.wait(&mut child.with_context(|| format!("running {}", args.node.display()))?)?;
     ensure!(status.success(), "tests failed: {status}");
     Ok(())
 }
 
-fn run_in_browser(args: &TestArgs, entry: &str) -> Result<()> {
+fn run_in_browser(run: &Run, entry: &str) -> Result<()> {
+    let args = run.options;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let origin = format!("http://{}/", listener.local_addr()?);
     let (sender, results) = mpsc::channel();
     let site = Arc::new(Site {
-        bundle: args.bundle.clone(),
+        bundle: run.bundle.into(),
         origin: origin.clone(),
-        page: page(&args.bundle, entry, args.screenshot),
+        page: page(run.bundle, entry, args.screenshot),
         result: Mutex::new(sender),
         is_finished: Mutex::new(false),
         finished: Condvar::new(),
         maps: Mutex::default(),
     });
     let server_site = Arc::clone(&site);
-    thread::spawn(move || {
-        serve(&listener, |request| {
+    let is_over = Arc::new(AtomicBool::new(false));
+    let server_is_over = Arc::clone(&is_over);
+    let address = listener.local_addr()?;
+    let server = thread::spawn(move || {
+        serve(&listener, &server_is_over, |request| {
             server_site
                 .respond(&request.path, &request.body)
                 .map_or(Response::NotFound, Response::Found)
         })
     });
+    let result = open_browser(run, entry, &origin, &results);
+    site.finish();
+    is_over.store(true, Ordering::Relaxed);
+    let _ = TcpStream::connect(address);
+    let _ = server.join();
+    result
+}
+
+/// Opens the page of a test, and waits for its result.
+fn open_browser(
+    run: &Run,
+    entry: &str,
+    url: &str,
+    results: &Receiver<BrowserResult>,
+) -> Result<()> {
+    let args = run.options;
     let (mut command, _profile) = browser(args)?;
     let screenshot = args.screenshot.then(|| {
         let name = format!("{}-{}.png", entry.replace('/', "-"), process::id());
@@ -160,11 +339,12 @@ fn run_in_browser(args: &TestArgs, entry: &str) -> Result<()> {
     if let Some(image) = &screenshot {
         command.arg(format!("--screenshot={}", image.display()));
     }
-    let mut child = BrowserChild(command.arg(&origin).spawn().context("starting the browser")?);
+    let mut child = BrowserChild(command.arg(url).spawn().context("starting the browser")?);
     let start = Instant::now();
     let result = loop {
         match results.recv_timeout(WAIT_INTERVAL) {
             Err(RecvTimeoutError::Timeout) if start.elapsed() < BROWSER_TIMEOUT => {
+                run.check(&mut child.0)?;
                 if let Some(status) = child.0.try_wait()? {
                     break results
                         .try_recv()
@@ -180,12 +360,11 @@ fn run_in_browser(args: &TestArgs, entry: &str) -> Result<()> {
     };
     if let (Ok(BrowserResult::Passed), Some(image)) = (&result, &screenshot) {
         // It takes the picture once the page is loaded, which the test's end allows, and exits.
-        wait(&mut child.0, BROWSER_TIMEOUT)?;
+        wait(run, &mut child.0, BROWSER_TIMEOUT)?;
         ensure!(image.is_file(), "no screenshot for {entry}");
         println!("screenshot: {}", image.display());
     }
     drop(child);
-    site.finish();
     match result {
         Ok(BrowserResult::Passed) => Ok(()),
         Ok(BrowserResult::Failed { error }) => bail!("{entry} failed in the browser:\n{error}"),
@@ -193,7 +372,7 @@ fn run_in_browser(args: &TestArgs, entry: &str) -> Result<()> {
     }
 }
 
-/// Kills and reaps the browser on every exit path, including timeout.
+/// Kills and reaps the browser on every exit path, including timeout and cancellation.
 struct BrowserChild(Child);
 
 impl Drop for BrowserChild {
@@ -205,10 +384,11 @@ impl Drop for BrowserChild {
     }
 }
 
-/// Waits for a process that is about to exit.
-fn wait(child: &mut Child, timeout: Duration) -> Result<()> {
+/// Waits for a process that is about to exit, unless cancelled or past `timeout`.
+fn wait(run: &Run, child: &mut Child, timeout: Duration) -> Result<()> {
     let start = Instant::now();
     while child.try_wait()?.is_none() {
+        run.check(child)?;
         ensure!(start.elapsed() < timeout, "the browser did not exit within {timeout:?}");
         thread::sleep(Duration::from_millis(10));
     }
@@ -391,7 +571,7 @@ await import("{module_url}").then(async () => {{
 }
 
 /// A headless browser with a throwaway profile, which must outlive the command.
-fn browser(args: &TestArgs) -> Result<(Command, TempDir)> {
+fn browser(args: &TestOptions) -> Result<(Command, TempDir)> {
     let program = args.browser.clone().or_else(|| env::var("ROLLDOWN_BROWSER").ok());
     let profile = tempfile::tempdir()?;
     let mut command = Command::new(program.unwrap_or_else(|| "google-chrome".into()));
@@ -408,9 +588,8 @@ fn browser(args: &TestArgs) -> Result<(Command, TempDir)> {
 mod tests {
     use super::*;
 
-    fn args(bundle: PathBuf, env: Environment, entries: Vec<String>) -> TestArgs {
-        TestArgs {
-            bundle,
+    fn options(env: Environment, entries: Vec<String>) -> TestOptions {
+        TestOptions {
             entries,
             env,
             node: "node-must-not-run".into(),
@@ -444,14 +623,30 @@ mod tests {
     }
 
     #[test]
+    fn run_all_stops_when_cancelled() {
+        // Arrange: two entries on a run that is already cancelled.
+        let options = options(Environment::Node, vec!["first".into(), "second".into()]);
+        let run =
+            Run { bundle: Path::new("."), options: &options, is_cancelled: &AtomicBool::new(true) };
+
+        // Act: run all entries.
+        let result = run_all(&run);
+
+        // Assert: no entry was launched.
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
     fn run_in_browser_exits_on_browser_crash() {
         // Arrange: a browser command that exits right away with screenshots enabled.
         let bundle = tempfile::tempdir().unwrap();
-        let mut args = args(bundle.path().into(), Environment::Browser, vec!["a.test".into()]);
-        args.screenshot = true;
+        let mut options = options(Environment::Browser, vec!["a.test".into()]);
+        options.screenshot = true;
+        let run =
+            Run { bundle: bundle.path(), options: &options, is_cancelled: &AtomicBool::new(false) };
 
         // Act: run the test.
-        let error = run_in_browser(&args, "a.test").unwrap_err().to_string();
+        let error = run_in_browser(&run, "a.test").unwrap_err().to_string();
 
         // Assert: it fails immediately instead of waiting for the timeout.
         assert!(error.contains("browser exited"), "{error}");
@@ -485,18 +680,31 @@ mod tests {
     }
 
     #[test]
-    fn wait_kills_and_reaps_on_timeout() {
-        // Arrange: a sleeping child that will exceed the wait timeout.
+    fn wait_kills_and_reaps_on_timeout_and_cancel() {
+        // Arrange: two sleeping children, one hitting timeout and one already cancelled.
+        let opts = options(Environment::Browser, vec![]);
+        let active =
+            Run { bundle: Path::new("."), options: &opts, is_cancelled: &AtomicBool::new(false) };
+        let cancelled =
+            Run { bundle: Path::new("."), options: &opts, is_cancelled: &AtomicBool::new(true) };
         let mut timed_out = BrowserChild(Command::new("sleep").arg("60").spawn().unwrap());
+        let mut aborted = BrowserChild(Command::new("sleep").arg("60").spawn().unwrap());
 
-        // Act: wait until timeout and drop the guard.
-        let timeout_err = wait(&mut timed_out.0, Duration::from_millis(20)).unwrap_err().to_string();
+        // Act: wait on both.
+        let timeout_err =
+            wait(&active, &mut timed_out.0, Duration::from_millis(20)).unwrap_err().to_string();
+        let cancel_err =
+            wait(&cancelled, &mut aborted.0, Duration::from_secs(5)).unwrap_err().to_string();
         let timed_out_pid = timed_out.0.id();
+        let aborted_pid = aborted.0.id();
         drop(timed_out);
+        drop(aborted);
 
-        // Assert: wait fails with timeout and leaves no running process behind.
+        // Assert: both fail with their reason and leave no running process behind.
         assert!(timeout_err.contains("did not exit"), "{timeout_err}");
+        assert!(cancel_err.contains("cancelled"), "{cancel_err}");
         assert!(!Path::new(&format!("/proc/{timed_out_pid}")).exists());
+        assert!(!Path::new(&format!("/proc/{aborted_pid}")).exists());
     }
 
     #[test]

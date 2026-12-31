@@ -33,11 +33,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A library ready to link. Files with binary loaders stay on disk.
 #[derive(Debug, Default)]
 pub struct Compiled {
-    pub modules: BTreeMap<String, CompiledModule>,
+    pub modules: BTreeMap<String, Arc<CompiledModule>>,
     /// Import specifier to virtual module name.
     pub virtual_imports: BTreeMap<String, String>,
     pub collected: BTreeMap<String, Collected>,
@@ -152,10 +153,31 @@ pub fn compile_library(
         let module =
             compile_file(library, mode, purpose, &plugins, path, &root.join(file), &mut compiled)
                 .with_context(|| path.clone())?;
-        compiled.modules.insert(path.clone(), module);
+        compiled.modules.insert(path.clone(), Arc::new(module));
     }
     compile_virtual_modules(library, mode, purpose, &plugins, &mut compiled)?;
     Ok(compiled)
+}
+
+/// Compiles `library` again after its source `path` changed. Without plugins, no other module depends
+/// on that.
+pub fn compile_again(
+    root: &Path,
+    library: &Library,
+    mode: Mode,
+    registry: &Registry,
+    purpose: Purpose,
+    path: &str,
+    compiled: &mut Compiled,
+) -> Result<()> {
+    if !library.plugins.is_empty() {
+        *compiled = compile_library(root, library, mode, registry, purpose)?;
+        return Ok(());
+    }
+    let file = root.join(&library.srcs[path]);
+    let module = compile_file(library, mode, purpose, &[], path, &file, compiled)?;
+    compiled.modules.insert(path.into(), Arc::new(module));
+    Ok(())
 }
 
 /// Writes each module to an opaque file plus an `index.json` describing the library.
@@ -208,7 +230,7 @@ fn read_compiled(directory: &Path, purpose: Purpose) -> Result<Compiled> {
             Content::File(file)
         };
         let module = CompiledModule { is_typescript, ..CompiledModule::new(loader, content) };
-        compiled.modules.insert(path, module);
+        compiled.modules.insert(path, Arc::new(module));
     }
     Ok(compiled)
 }
@@ -369,7 +391,7 @@ fn compile_virtual_modules(
                     Loader::Code,
                     compiled,
                 )?;
-                compiled.modules.insert(name.clone(), module);
+                compiled.modules.insert(name.clone(), Arc::new(module));
                 pending.push(name.clone());
             }
             compiled.virtual_imports.insert(specifier, name);
@@ -610,34 +632,34 @@ mod tests {
         let mut compiled = Compiled::default();
         compiled.modules.insert(
             "\0virtual:../../escape".into(),
-            CompiledModule::new(
+            Arc::new(CompiledModule::new(
                 Loader::Code,
                 Content::Text("export const v = 1;".into(), None),
-            ),
+            )),
         );
         compiled.modules.insert(
             "a.ts".into(),
-            CompiledModule {
+            Arc::new(CompiledModule {
                 is_typescript: true,
                 ..CompiledModule::new(
                     Loader::Code,
                     Content::Text("export const a: number = 1;".into(), Some(map)),
                 )
-            },
+            }),
         );
         compiled.modules.insert(
             "a.tsx".into(),
-            CompiledModule::new(
+            Arc::new(CompiledModule::new(
                 Loader::Code,
                 Content::Text("export const b = 2;".into(), None),
-            ),
+            )),
         );
         compiled.modules.insert(
             "index.json".into(),
-            CompiledModule::new(
+            Arc::new(CompiledModule::new(
                 Loader::Json,
                 Content::Text(r#"{"ok":true}"#.into(), None),
-            ),
+            )),
         );
 
         // Act: write the prebundle directory and read it back with source maps enabled.

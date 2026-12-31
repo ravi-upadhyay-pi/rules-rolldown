@@ -66,7 +66,7 @@ pub(crate) struct StyleFiles {
     /// Entry name to the files that a page with it loads, in order.
     pub entries: BTreeMap<String, Vec<String>>,
     /// Id of a dynamically imported module to the files that it needs first, in order.
-    dynamic: HashMap<Id, Vec<String>>,
+    pub dynamic: HashMap<Id, Vec<String>>,
 }
 
 /// The bundle's modules as [`Plan`] sees them.

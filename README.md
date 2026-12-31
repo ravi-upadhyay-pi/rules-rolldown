@@ -169,7 +169,7 @@ A `rolldown_bundle` for browsers comes with two servers. Run them from the proje
 | Target | What it serves |
 |---|---|
 | `buck2 run //:app_dev` | The bundle as it was built. It uses prebundled libraries and never changes. |
-| `buck2 run //:app_dev_watch` | The bundle from sources. It links again after every edit and reloads the page. |
+| `buck2 run //:app_dev_watch` | The bundle from sources. It links again after an edit, doing only the work that the edit needs, and updates open pages. |
 
 Both use `mode = "development"`, without `minify` and with source maps. Everything else is as in the
 bundle. If the bundle has no page, they add one that loads every entry.
@@ -179,9 +179,27 @@ bundle. If the bundle has no page, they add one that loads every entry.
 - Files are served from the `public_path` of `html_plugin`, or from `/` if it is on another host.
 - `:app_dev_watch` shows errors over the page and keeps the last good files until the code works again.
   It can also start with broken code.
-- It watches sources, static files, and `default_inputs` of plugins. Files of npm packages are not
-  watched. After changing what a generated file is made from, build `:app_dev_watch` again; the running
-  server then switches to the new files.
+- It watches sources, the files of npm packages that the bundle loads, static files, and
+  `default_inputs` of plugins. After changing a generated file's inputs or a local `rolldown_npm_lib`
+  package's `package_json`/`srcs`, build `:app_dev_watch` again; the running server then switches to
+  the new copied files.
+
+An edit reloads the pages that are open, except where code says that it can go on. Stylesheets are always
+replaced without that. In a bundle with `format = "esm"`, a module can accept edits:
+
+```ts
+import { render } from "./view";
+
+render();
+// Gets the new version of the import; this module and the page keep their state.
+import.meta.hot?.accept("./view", (latest) => latest.render());
+```
+
+`accept()` without an import runs the module itself again, `dispose(callback)` cleans up before that, and
+`data` hands values on to the next run. Everywhere else `import.meta.hot` is `undefined`. For its types,
+add `types = ["@rules_rolldown//hot_types:hot_types"]`.
+
+While `:app_dev_watch` runs, unused code stays in the bundle, as an edit could start to use it.
 
 They listen on this machine only. To reach one from another machine, run
 `buck2 run //:app_dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
@@ -304,6 +322,10 @@ lines in every environment.
 
 `static_files` works as it does on a bundle. With `happy-dom` and in browsers, `fetch("/game.wasm")` gets
 the files. Node reads them next to the test, with `new URL("game.wasm", import.meta.url)`.
+
+`buck2 run //:ui_test_watch` runs the tests of `:ui_test` again after every edit, and stops a run whose
+code is outdated. Add `-- button.test` to run only some files. It links from sources, and leaves checking
+imports and types to `buck2 test`.
 
 A test may import private files of libraries in `associates`. Each library is linked in exactly one
 form, so the test and the code under test always share state.
@@ -468,8 +490,8 @@ To migrate a repository step by step:
   `strict_execution_order = True` on the bundle to prevent that, at the cost of larger output.
 - A dynamic import first loads its stylesheets and then its code, not both at once.
 - Stylesheets have no source maps.
-- `:app_dev_watch` links the whole bundle again after an edit and reloads the page. It does not replace
-  modules in place.
+- React components do not accept edits by themselves, so editing one reloads the page unless code around
+  it accepts the edit.
 - Web workers need a bundle of their own.
 - Packages with native binaries are skipped when optional. Install scripts never run.
 

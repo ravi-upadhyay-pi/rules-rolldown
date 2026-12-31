@@ -1,25 +1,28 @@
 //! Local servers for a built bundle, and for one that is linked again after every change.
 
-use crate::link::{expand, files, link, static_files};
-use crate::manifest::{Bundle, read_json};
+use crate::engine::{Engine, Event};
+use crate::link::files;
+use crate::manifest::{Bundle, Format, read_json};
 use crate::plugin::Registry;
-use crate::serve::{Response, serve};
+use crate::serve::{Request, Response, serve};
 use crate::site::{Site, normalize_base};
-use anyhow::{Context, Result};
+use crate::watch::{Watcher, watch};
+use anyhow::{Context, Error, Result};
 use clap::Args;
+use rolldown_common::{ClientHmrUpdate, HmrUpdate, Output};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeMap;
+use std::mem;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const EVENTS: &str = "__events";
-/// Reloads the page when `VERSION` is no longer the latest, and shows errors over it.
+/// Brings the page from `VERSION` to the latest one, by reloading it if need be, and shows errors.
 const CLIENT: &str = include_str!("dev.html");
 
 #[derive(Args)]
@@ -49,117 +52,233 @@ impl Address {
 pub fn serve_directory(directory: &Path, address: &Address) -> Result<()> {
     let site = Site::read(directory, &address.base)?;
     let listener = address.listen(&directory.display().to_string())?;
-    serve(&listener, |request| site.respond(request))
+    serve(&listener, &AtomicBool::new(false), |request| site.respond(request))
 }
 
-/// Serves the bundle described by `spec`, and links it again when a file changes, until interrupted.
+/// Serves the bundle described by `spec` until interrupted, and links it again when a file changes.
 ///
-/// The spec is one of the files, because a build that regenerates a file may also move it. A failed
-/// link is shown on the page, and the last good files are served until the next one succeeds.
+/// Edits of code run in open pages where modules accept them, and otherwise reload the pages. The spec
+/// is watched too, because a build that regenerates a file may also move it. A failed link is shown on
+/// the page, and the last good files are served until the next one succeeds.
 pub fn dev(root: &Path, spec: &Path, registry: &Registry, address: &Address) -> Result<()> {
     let bundle: Bundle = read_json(spec)?;
     let listener = address.listen(&bundle.label)?;
     let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis();
-    let mut server = Server {
-        root,
-        spec,
-        registry,
+    let state = State {
         started,
-        bundle,
-        modified: Modified::new(),
+        engine: None,
         site: Site { base: normalize_base(&address.base), ..Site::default() },
+        styles: Files::new(),
         builds: 0,
         error: None,
-        pages: Vec::new(),
+        is_ready: false,
+        restarted: false,
+        has_dynamic_styles: false,
+        pages: BTreeMap::new(),
+        edited: BTreeMap::new(),
     };
-    server.refresh();
-    let server = Mutex::new(server);
+    let server = Server { root: root.into(), state: Mutex::new(state), ready: Condvar::new() };
     thread::scope(|scope| {
-        scope.spawn(|| {
-            loop {
-                lock(&server).refresh();
-                thread::sleep(POLL_INTERVAL);
-            }
-        });
-        serve(&listener, |request| {
-            let mut server = lock(&server);
-            // A request right after an edit must not get old files.
-            server.refresh();
-            if request.path == EVENTS {
-                let (sender, receiver) = channel();
-                sender.send(server.state()).ok();
-                server.pages.push(sender);
-                return Response::Events(receiver);
-            }
-            match server.site.respond(request) {
-                Response::Page(page) => Response::Page(server.with_client(&page)),
-                // Without a first successful link there is no page to show the error on.
-                Response::NotFound if request.accepts_html && server.error.is_some() => {
-                    Response::Page(server.with_client(b"<!doctype html>\n"))
-                }
-                response => response,
-            }
-        })
+        scope.spawn(|| watch(root, spec, registry, bundle, &server));
+        serve(&listener, &AtomicBool::new(false), |request| server.respond(request))
     })
 }
 
-fn lock<'a, 'b>(server: &'a Mutex<Server<'b>>) -> MutexGuard<'a, Server<'b>> {
-    server.lock().unwrap_or_else(PoisonError::into_inner)
+/// Output path to content.
+type Files = BTreeMap<String, Vec<u8>>;
+
+struct Server {
+    root: PathBuf,
+    state: Mutex<State>,
+    /// Signals [`State::is_ready`].
+    ready: Condvar,
 }
 
-struct Server<'a> {
-    root: &'a Path,
-    spec: &'a Path,
-    registry: &'a Registry,
+struct State {
     /// Tells pages of an earlier server apart, which reconnect to this one.
     started: u128,
-    bundle: Bundle,
-    modified: Modified,
+    /// `None` if the sources did not compile when it was started last.
+    engine: Option<Engine>,
+    /// Files stay until the engine starts over, as open pages may still load them.
     site: Site,
+    /// The latest stylesheets.
+    styles: Files,
     /// Number of successful links.
     builds: usize,
     /// Why the latest link failed.
     error: Option<String>,
-    /// Open pages.
-    pages: Vec<Sender<String>>,
+    /// Whether the first link since the engine started is over.
+    is_ready: bool,
+    /// Whether the next successful link replaces files from the previous engine.
+    restarted: bool,
+    /// Whether the last link has lazy stylesheets, which HMR patches do not wrap with `__loadStyles`.
+    has_dynamic_styles: bool,
+    /// Open pages by their ids.
+    pages: BTreeMap<String, Sender<String>>,
+    /// Pages that got the latest edit, and whether it was a JS patch.
+    edited: BTreeMap<String, bool>,
 }
 
-impl Server<'_> {
-    /// Links again if a file changed, and tells every page.
-    fn refresh(&mut self) {
-        // Taken before the link, so that an edit during it counts as another change.
-        let modified = modification_times(self.root, self.spec, &self.bundle);
-        if modified == self.modified {
-            return;
-        }
-        self.modified = modified;
-        match self.link() {
-            Ok(files) => {
-                self.site.files = files;
-                self.builds += 1;
-                self.error = None;
-            }
-            Err(error) => {
-                eprintln!("{error:#}");
-                self.error = Some(format!("{error:#}"));
-            }
-        }
-        let state = self.state();
-        self.pages.retain(|page| page.send(state.clone()).is_ok());
+impl Server {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn link(&mut self) -> Result<BTreeMap<String, Vec<u8>>> {
-        self.bundle = read_json(self.spec)?;
-        let linked = link(self.root, &self.bundle, self.registry)?;
-        files(self.root, &self.bundle, &linked.outputs)
+    fn respond(&self, request: &Request) -> Response {
+        let state = self.ready.wait_while(self.state(), |state| !state.is_ready);
+        let mut state = state.unwrap_or_else(PoisonError::into_inner);
+        if request.path == EVENTS {
+            return state.connect(request.query.trim_start_matches('?'));
+        }
+        match state.site.respond(request) {
+            Response::Page(page) => Response::Page(state.with_client(&page)),
+            // Without a first successful link there is no page to show the error on.
+            Response::NotFound if request.accepts_html && state.error.is_some() => {
+                Response::Page(state.with_client(b"<!doctype html>\n"))
+            }
+            response => {
+                if let Some(engine) = &state.engine {
+                    engine.delivered(request.path.rsplit('/').next().unwrap_or_default());
+                }
+                response
+            }
+        }
+    }
+}
+
+impl Watcher for Server {
+    fn is_hot(&self, bundle: &Bundle) -> bool {
+        bundle.format == Format::Esm
+    }
+
+    fn restart(&self) {
+        let mut state = self.state();
+        state.is_ready = false;
+        state.restarted = true;
+        state.has_dynamic_styles = false;
+        state.engine = None;
+        state.edited.clear();
+    }
+
+    fn start(&self, engine: Result<Engine>) {
+        let mut state = self.state();
+        match engine {
+            Ok(engine) => state.engine = Some(engine),
+            Err(error) => state.fail(&error),
+        }
+        self.ready.notify_all();
+    }
+
+    fn handle(&self, bundle: &Bundle, event: Event) {
+        let mut state = self.state();
+        match event {
+            Event::Edited(updates) => state.edit(updates),
+            Event::Added(outputs) => state.add(&outputs),
+            Event::Linked(linked) => {
+                match linked.and_then(|linked| {
+                    Ok((files(&self.root, bundle, &linked.outputs)?, linked.has_dynamic_styles))
+                }) {
+                    Ok((files, has_dynamic_styles)) => state.update(files, has_dynamic_styles),
+                    Err(error) => state.fail(&error),
+                }
+            }
+            Event::Stale => {}
+        }
+        self.ready.notify_all();
+    }
+}
+
+impl State {
+    /// Sends the code of an edit to the pages that need it.
+    fn edit(&mut self, updates: Vec<ClientHmrUpdate>) {
+        self.edited.clear();
+        for ClientHmrUpdate { client_id: page, update } in updates {
+            match update {
+                HmrUpdate::Patch(patch) if !self.has_dynamic_styles => {
+                    let url = format!("{}{}", self.site.base, patch.filename);
+                    self.site.files.insert(patch.filename, patch.code.into_bytes());
+                    if let (Some(file), Some(map)) = (patch.sourcemap_filename, patch.sourcemap) {
+                        self.site.files.insert(file, map.into_bytes());
+                    }
+                    let edit = json!({ "edit": { "url": url, "changed": patch.changed_ids } });
+                    self.pages.get(&page).map(|sender| sender.send(edit.to_string()));
+                    self.edited.insert(page, true);
+                }
+                HmrUpdate::Noop => {
+                    self.edited.insert(page, false);
+                }
+                HmrUpdate::Patch(_) | HmrUpdate::FullReload { .. } => {}
+            }
+        }
+    }
+
+    fn add(&mut self, outputs: &[Output]) {
+        self.site.files.extend(
+            outputs
+                .iter()
+                .map(|output| (output.filename().to_string(), output.content_as_bytes().to_vec())),
+        );
+    }
+
+    /// Serves the files of a new link.
+    fn update(&mut self, files: Files, has_dynamic_styles: bool) {
+        let styles = files.iter().filter(|(path, _)| path.ends_with(".css"));
+        let styles: Files = styles.map(|(path, code)| (path.clone(), code.clone())).collect();
+        // Pages know the stylesheets by their paths.
+        let has_same_paths = styles.keys().eq(self.styles.keys());
+        let has_new_styles = styles != self.styles;
+        let edited = mem::take(&mut self.edited);
+        self.styles = styles;
+        self.has_dynamic_styles = has_dynamic_styles;
+        if mem::take(&mut self.restarted) {
+            self.site.files = files;
+        } else {
+            self.site.files.extend(files);
+        }
+        self.builds += 1;
+        self.error = None;
+        self.is_ready = true;
+        self.tell_pages(has_new_styles, |page| {
+            has_same_paths
+                && edited.get(page).is_some_and(|is_patch| !is_patch || !has_dynamic_styles)
+        });
+    }
+
+    fn fail(&mut self, error: &Error) {
+        let error = format!("{error:#}");
+        eprintln!("{error}");
+        self.error = Some(error);
+        self.is_ready = true;
+        self.tell_pages(false, |_| false);
+    }
+
+    /// Tells every page the state. Those for which `is_hot` need not reload for it.
+    fn tell_pages(&mut self, has_new_styles: bool, is_hot: impl Fn(&str) -> bool) {
+        let (version, error, engine) = (self.version(), &self.error, &self.engine);
+        self.pages.retain(|page, sender| {
+            let is_open =
+                sender.send(message(&version, error, is_hot(page), has_new_styles)).is_ok();
+            if let Some(engine) = engine
+                && !is_open
+            {
+                engine.remove_page(page);
+            }
+            is_open
+        });
+    }
+
+    fn connect(&mut self, page: &str) -> Response {
+        let (sender, receiver) = channel();
+        sender.send(message(&self.version(), &self.error, false, false)).ok();
+        self.pages.insert(page.into(), sender);
+        if let Some(engine) = &self.engine {
+            engine.add_page(page);
+        }
+        Response::Events(receiver)
     }
 
     fn version(&self) -> String {
         format!("{}-{}", self.started, self.builds)
-    }
-
-    fn state(&self) -> String {
-        json!({ "version": self.version(), "error": self.error }).to_string()
     }
 
     /// Adds the client to the end of a page's body, where it cannot change how the page is parsed.
@@ -170,22 +289,7 @@ impl Server<'_> {
     }
 }
 
-/// Files are identified by their real path, so replacing a symlink counts as a change.
-type Modified = BTreeSet<(PathBuf, Option<SystemTime>)>;
-
-fn modification_times(root: &Path, spec: &Path, bundle: &Bundle) -> Modified {
-    let sources = bundle.libraries.iter().flat_map(|library| library.srcs.values());
-    let library_plugins = bundle.libraries.iter().flat_map(|library| &library.plugins);
-    let inputs = library_plugins.chain(&bundle.plugins).flat_map(|plugin| &plugin.inputs);
-    let inputs = inputs.map(|input| (String::new(), root.join(input))).collect();
-    let copied = [static_files(root, bundle), expand(inputs)].into_iter().flatten().flatten();
-    sources
-        .map(|file| root.join(file))
-        .chain(copied.map(|(_, file)| file))
-        .chain([spec.to_path_buf()])
-        .map(|file| {
-            let modified = fs::metadata(&file).and_then(|metadata| metadata.modified());
-            (fs::canonicalize(&file).unwrap_or(file), modified.ok())
-        })
-        .collect()
+fn message(version: &str, error: &Option<String>, is_hot: bool, has_new_styles: bool) -> String {
+    json!({ "version": version, "error": error, "isHot": is_hot, "hasNewStyles": has_new_styles })
+        .to_string()
 }

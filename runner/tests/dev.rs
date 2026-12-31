@@ -1,19 +1,21 @@
 //! The dev server links again after edits, and tells the page.
 
+use anyhow::Result;
 use rules_rolldown::dev::{Address, dev};
 use rules_rolldown::plugin::rolldown::{HookAddonArgs, HookInjectionOutputReturn, HookUsage};
-use rules_rolldown::plugin::{BundleContext, BundlePlugin, Registry};
+use rules_rolldown::plugin::{BundleContext, BundlePlugin, HostContext, LibraryPlugin, Registry};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::iter;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use test_support::Project;
 
 const PAGE: &str = "<!doctype html><title>Game</title><body><script type=module src=app.mjs></script></BODY></html>";
@@ -38,6 +40,7 @@ fn game() -> Project {
 fn spec(project: &Project) -> Value {
     let mut bundle = project.bundle.clone();
     bundle["libraries"] = json!(project.libraries);
+    bundle["packages"] = json!(project.packages);
     bundle
 }
 
@@ -86,8 +89,23 @@ impl BundlePlugin for Note {
     }
 }
 
+#[derive(Deserialize)]
+struct Echo {}
+
+impl LibraryPlugin for Echo {
+    fn resolve(&self, specifier: &str) -> Result<Option<String>> {
+        Ok(specifier.strip_prefix("virtual:msg/").map(|name| format!("msg/{name}.ts")))
+    }
+
+    fn load(&self, _ctx: &HostContext, path: &str) -> Result<Option<String>> {
+        let text = path.strip_prefix("msg/").and_then(|name| name.strip_suffix(".ts"));
+        Ok(text.map(|text| format!("export const msg = '{text}';")))
+    }
+}
+
 fn registry() -> Registry {
     let mut registry = Registry::default();
+    registry.library::<Echo>("echo").unwrap();
     registry.bundle::<Note, _>("note", |note, _, _| note).unwrap();
     registry
 }
@@ -99,15 +117,24 @@ impl Events {
     fn open(port: u16) -> Events {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        write!(stream, "GET /__events HTTP/1.1\r\n\r\n").unwrap();
+        write!(stream, "GET /__events?page HTTP/1.1\r\n\r\n").unwrap();
         Events(BufReader::new(stream))
     }
 
+    /// The next state of the bundle.
     fn next(&mut self) -> Value {
         let mut lines = self.0.by_ref().lines().map(Result::unwrap);
-        let data = lines.find_map(|line| line.strip_prefix("data: ").map(str::to_string));
-        serde_json::from_str(&data.unwrap()).unwrap()
+        let events = lines.by_ref().filter_map(|line| {
+            line.strip_prefix("data: ").map(|data| serde_json::from_str::<Value>(data).unwrap())
+        });
+        events.into_iter().find(|event| event.get("version").is_some()).unwrap()
     }
+}
+
+/// Replaces a file at once, as editors do.
+fn edit(project: &Project, path: &str, content: &str) {
+    project.write(&[("edited", content)]);
+    fs::rename(project.root().join("edited"), project.root().join(path)).unwrap();
 }
 
 #[test]
@@ -132,7 +159,7 @@ fn dev_tells_page_about_edit_error_and_recovery() {
     let port = start(&project);
     let mut events = Events::open(port);
     let first = events.next();
-    let edit = |code| project.write(&[("app/main.ts", code)]);
+    let edit = |code| edit(&project, "app/main.ts", code);
 
     // Act: edit the code, break it, and repair it.
     edit("log('edited');");
@@ -163,14 +190,53 @@ fn dev_starts_with_broken_code() {
 
     // Act: open the page, and again after repairing the code.
     let broken = String::from_utf8(navigate().1).unwrap();
-    let error = Events::open(port).next();
-    project.write(&[("app/main.ts", "log('repaired');")]);
+    let mut events = Events::open(port);
+    let error = events.next();
+    edit(&project, "app/main.ts", "log('repaired');");
+    events.next();
     let repaired = String::from_utf8(navigate().1).unwrap();
 
     // Assert: a page is there to show the error, and then the real one.
     assert!(broken.contains("/__events") && !broken.contains("Game"), "{broken}");
     assert!(error["error"].is_string(), "{error}");
     assert!(repaired.contains("Game"), "{repaired}");
+}
+
+#[test]
+fn dev_keeps_edit_made_while_it_starts() {
+    // Arrange: a server that only just listens, and so still links for the first time.
+    let project = game();
+    let port = start(&project);
+
+    // Act: edit the code right away, and wait until it is linked.
+    edit(&project, "app/main.ts", "log('edited');");
+    let is_linked =
+        |_: &u32| String::from_utf8(get(port, "/app.mjs").1).unwrap().contains("edited");
+    let attempts = (0..1000).inspect(|_| thread::sleep(Duration::from_millis(10)));
+
+    // Assert: the edit was not lost.
+    assert!(attempts.into_iter().any(|attempt| is_linked(&attempt)));
+}
+
+#[test]
+fn dev_survives_file_that_is_half_written() {
+    // Arrange: a running dev server.
+    let project = game();
+    let port = start(&project);
+    let mut events = Events::open(port);
+    events.next();
+
+    // Act: write the first half of an edit, and the rest once that was linked.
+    project.write(&[("app/main.ts", "log('whole'")]);
+    let half = events.next();
+    project.write(&[("app/main.ts", "log('whole');")]);
+    // A file can also be seen empty, which is good code, so the last link may be a later one.
+    let is_whole = |_: Value| String::from_utf8(get(port, "/app.mjs").1).unwrap().contains("whole");
+    let whole = iter::repeat_with(|| events.next()).take(5).any(is_whole);
+
+    // Assert: whatever was seen on the way, the whole edit is served.
+    assert!(half["version"].is_string(), "{half}");
+    assert!(whole);
 }
 
 #[test]
@@ -186,10 +252,13 @@ fn dev_links_again_after_edit_of_plugin_input() {
     }]);
     let port = start(&project);
     let load = || String::from_utf8(get(port, "/app.mjs").1).unwrap();
+    let mut events = Events::open(port);
+    events.next();
 
     // Act: load the code, edit the file, and load the code again.
     let before = load();
-    project.write(&[("note.txt", "second")]);
+    edit(&project, "note.txt", "second");
+    events.next();
     let after = load();
 
     // Assert: each has the text of its time.
@@ -197,54 +266,304 @@ fn dev_links_again_after_edit_of_plugin_input() {
 }
 
 #[test]
-fn dev_page_reloads_and_shows_errors_in_browser() {
-    // Arrange: code that reports itself and the error over its page, open in a browser.
-    let reports = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = reports.local_addr().unwrap();
-    let code = |text: &str| {
-        format!(
-            "const report = (text: string) => {{ new Image().src = `http://{address}/${{encodeURIComponent(text)}}`; }};
+fn dev_links_again_after_edit_changes_wildcard_virtual_module() {
+    // Arrange: a library with a plugin serving `virtual:msg/*`.
+    let mut project = game();
+    project.libraries[0]["plugins"] = json!([{
+        "name": "echo",
+        "modes": ["development", "production"],
+        "virtual_modules": ["virtual:msg/*"],
+    }]);
+    project.write(&[("app/main.ts", "import { msg } from 'virtual:msg/one'; log(msg);")]);
+    let port = start(&project);
+    let load = || String::from_utf8(get(port, "/app.mjs").1).unwrap();
+    let mut events = Events::open(port);
+    events.next();
+
+    // Act: import a different module under the wildcard.
+    let before = load();
+    edit(&project, "app/main.ts", "import { msg } from 'virtual:msg/two'; log(msg);");
+    events.next();
+    let after = load();
+
+    // Assert: each has the module of its time.
+    assert!(before.contains("one") && after.contains("two"), "{before}{after}");
+}
+
+/// A browser with the page of a project open, whose code calls `report`.
+struct Page {
+    browser: Child,
+    reports: TcpListener,
+}
+
+impl Page {
+    /// Opens the page of `project`, whose code may call `report(text)`.
+    fn open(project: &Project) -> Page {
+        let reports = TcpListener::bind("127.0.0.1:0").unwrap();
+        reports.set_nonblocking(true).unwrap();
+        let address = reports.local_addr().unwrap();
+        let report = format!(
+            "globalThis.report = (text) => {{ new Image().src = 'http://{address}/' + encodeURIComponent(text); }};
             new MutationObserver(() => {{
               const error = document.getElementById('rolldown-error');
-              if (error) report(error.textContent!.includes('app/main.ts') ? 'error' : 'other');
-            }}).observe(document.documentElement, {{ childList: true }});
-            report('{text}');"
-        )
-    };
-    let next = || {
-        let (stream, _) = reports.accept().unwrap();
+              if (error) report('error ' + error.textContent.includes('app/main.ts'));
+            }}).observe(document.documentElement, {{ childList: true }});"
+        );
+        let script = if project.bundle["format"] == "iife" { "app.js" } else { "app.mjs" };
+        project.write(&[("app/index.html", &format!("<!doctype html><title>Game</title><link rel=stylesheet href=app.css><script>{report}</script><script type=module src={script}></script>"))]);
+        let port = start(project);
+        let program = env::var("ROLLDOWN_BROWSER").unwrap_or_else(|_| "google-chrome".into());
+        let profile = project.root().join("profile");
+        let browser = Command::new(program)
+            .env("HOME", &profile)
+            .args(["--headless=new", "--no-sandbox", "--no-first-run"])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("http://127.0.0.1:{port}"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Page { browser, reports }
+    }
+
+    /// What the code reports next.
+    fn next(&self) -> String {
+        let start = Instant::now();
+        let stream = loop {
+            match self.reports.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) => assert!(start.elapsed() < TIMEOUT, "the page reported nothing"),
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        stream.set_nonblocking(false).unwrap();
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
-        line.split(' ').nth(1).unwrap().trim_start_matches('/').to_string()
-    };
+        let text = line.split(' ').nth(1).unwrap().trim_start_matches('/');
+        text.replace("%20", " ")
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.browser.kill().ok();
+        self.browser.wait().ok();
+    }
+}
+
+#[test]
+fn dev_page_reloads_and_shows_errors_in_browser() {
+    // Arrange: code that accepts no edits, open in a browser.
     let project = game();
-    project.write(&[("app/main.ts", &code("first"))]);
-    let port = start(&project);
-    let program = env::var("ROLLDOWN_BROWSER").unwrap_or_else(|_| "google-chrome".into());
-    let profile = project.root().join("profile");
-    let mut browser = Command::new(program)
-        .env("HOME", &profile)
-        .args(["--headless=new", "--no-sandbox", "--no-first-run"])
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg(format!("http://127.0.0.1:{port}"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    project.write(&[("app/main.ts", "report('first');")]);
+    let page = Page::open(&project);
 
     // Act: edit the code, break it, and repair it, each after the browser showed the last one.
-    let first = next();
-    project.write(&[("app/main.ts", &code("second"))]);
-    let second = next();
-    project.write(&[("app/main.ts", "broken(")]);
-    let error = next();
-    project.write(&[("app/main.ts", &code("third"))]);
-    let third = next();
-    browser.kill().unwrap();
-    browser.wait().unwrap();
+    let first = page.next();
+    edit(&project, "app/main.ts", "report('second');");
+    let second = page.next();
+    edit(&project, "app/main.ts", "broken(");
+    let error = page.next();
+    edit(&project, "app/main.ts", "report('third');");
+    let third = page.next();
 
     // Assert: the page followed without anyone reloading it.
-    assert_eq!([first, second, error, third], ["first", "second", "error", "third"]);
+    assert_eq!([first, second, error, third], ["first", "second", "error true", "third"]);
+}
+
+/// An app with the code `main` that imports a label from another library.
+fn counter(main: &str) -> Project {
+    let project = game().library(
+        "//ui",
+        &[("ui/label.ts", "export const label: string = 'one';")],
+        json!({"name": "ui", "exports": {".": "ui/label.ts"}}),
+    );
+    let mut project = project;
+    project.libraries[0]["deps"] = json!({"ui": "//ui"});
+    project.write(&[("app/main.ts", main)]);
+    project
+}
+
+#[test]
+fn dev_runs_accepted_edit_without_reload() {
+    // Arrange: a module that accepts edits of its import, on a page that counts them.
+    let project = counter(
+        "import { label } from 'ui';
+        let edits = 0;
+        report(`${label} ${edits}`);
+        import.meta.hot?.accept('ui', (latest) => { edits += 1; report(`${latest.label} ${edits}`); });",
+    );
+    let page = Page::open(&project);
+
+    // Act: edit the import twice.
+    let first = page.next();
+    edit(&project, "ui/label.ts", "export const label: string = 'two';");
+    let second = page.next();
+    edit(&project, "ui/label.ts", "export const label: string = 'three';");
+    let third = page.next();
+
+    // Assert: the module got both, and its own state was not lost.
+    assert_eq!([first, second, third], ["one 0", "two 1", "three 2"]);
+}
+
+#[test]
+fn dev_runs_module_that_accepts_itself_again() {
+    // Arrange: a module that hands its state on.
+    let code = |text: &str| {
+        format!(
+            "import {{ label }} from 'ui';
+            const runs: number = (import.meta.hot?.data.runs ?? 0) + 1;
+            report(`{text} ${{label}} ${{runs}}`);
+            import.meta.hot?.dispose((data) => {{ data.runs = runs; }});
+            import.meta.hot?.accept();"
+        )
+    };
+    let project = counter(&code("a"));
+    let page = Page::open(&project);
+
+    // Act: edit it, then break it, repair it, and edit what it imports.
+    let first = page.next();
+    edit(&project, "app/main.ts", &code("b"));
+    let edited = page.next();
+    edit(&project, "app/main.ts", "broken(");
+    let error = page.next();
+    edit(&project, "app/main.ts", &code("c"));
+    let repaired = page.next();
+    edit(&project, "ui/label.ts", "export const label: string = 'two';");
+    let imported = page.next();
+
+    // Assert: each edit ran the module once more on the same page.
+    let expected = ["a one 1", "b one 2", "error true", "c one 3", "c two 4"];
+    assert_eq!([first, edited, error, repaired, imported], expected);
+}
+
+#[test]
+fn dev_loads_module_that_an_edit_starts_to_import() {
+    // Arrange: a module that accepts its edits, and one that nothing imports yet.
+    let project = counter("report('first'); import.meta.hot?.accept();");
+    let page = Page::open(&project);
+    let first = page.next();
+
+    // Act: import it when the module runs, and then only later.
+    edit(
+        &project,
+        "app/main.ts",
+        "import { label } from 'ui'; report(label); import.meta.hot?.accept();",
+    );
+    let imported = page.next();
+    edit(
+        &project,
+        "app/main.ts",
+        "import('ui').then(({ label }) => report(`later ${label}`)); import.meta.hot?.accept();",
+    );
+    let later = page.next();
+
+    // Assert: both work.
+    assert_eq!([first, imported, later], ["first", "one", "later one"]);
+}
+
+#[test]
+fn dev_reloads_page_after_edit_of_package() {
+    // Arrange: an npm package that the code imports.
+    let mut project = game().package(
+        "greet@1.0.0",
+        &[("package.json", "{\"main\": \"index.js\"}"), ("index.js", "exports.text = 'one';")],
+        json!({}),
+    );
+    project.libraries[0]["deps"] = json!({"greet": "greet@1.0.0"});
+    project.write(&[("app/main.ts", "import { text } from 'greet'; report(text);")]);
+    let page = Page::open(&project);
+
+    // Act: edit a file of the package.
+    let first = page.next();
+    edit(&project, "npm/greet@1.0.0/index.js", "exports.text = 'two';");
+    let second = page.next();
+
+    // Assert: the page has the edit.
+    assert_eq!([first, second], ["one", "two"]);
+}
+
+#[test]
+fn dev_reloads_page_of_script() {
+    // Arrange: a bundle that is not a module.
+    let mut project = counter("report('first'); import.meta.hot?.accept();");
+    project.bundle["format"] = json!("iife");
+    let page = Page::open(&project);
+
+    // Act: edit it.
+    let first = page.next();
+    edit(&project, "app/main.ts", "report('second'); import.meta.hot?.accept();");
+    let second = page.next();
+
+    // Assert: the page has the edit.
+    assert_eq!([first, second], ["first", "second"]);
+}
+
+#[test]
+fn dev_replaces_styles_without_reload() {
+    // Arrange: a page that reports its color whenever a stylesheet loads.
+    let mut project = game();
+    project.write(&[
+        ("app/main.ts", "import './app.css';
+            let count = 0;
+            const show = () => { count += 1; report(`${getComputedStyle(document.documentElement).color} ${count}`); };
+            show();
+            document.addEventListener('load', (event) => {
+              if ((event.target as Element).tagName === 'LINK') show();
+            }, true);"),
+        ("app/app.css", "html { color: rgb(1, 1, 1); }"),
+    ]);
+    project.libraries[0]["srcs"]["app/app.css"] = json!("app/app.css");
+    project.libraries[0]["exports"] = json!({".": "app/main.ts"});
+    let page = Page::open(&project);
+
+    // Act: edit the stylesheet.
+    let first = page.next();
+    edit(&project, "app/app.css", "html { color: rgb(2, 2, 2); }");
+    let second = page.next();
+
+    // Assert: the same page has the new color.
+    let colors = [first, second].map(|report| report.replace("%2C", ","));
+    assert_eq!(colors, ["rgb(1, 1, 1) 1", "rgb(2, 2, 2) 2"]);
+}
+
+#[test]
+fn dev_replaces_styles_after_npm_import_edit() {
+    // Arrange: a stylesheet importing CSS from an npm package.
+    let mut project = game().package(
+        "theme@1.0.0",
+        &[
+            ("package.json", r#"{"exports":{"./colors.css":"./colors.css"}}"#),
+            ("colors.css", "html { color: rgb(1, 1, 1); }"),
+        ],
+        json!({}),
+    );
+    project.write(&[
+        (
+            "app/main.ts",
+            "import './app.css';
+            let count = 0;
+            const show = () => { count += 1; report(`${getComputedStyle(document.documentElement).color} ${count}`); };
+            show();
+            document.addEventListener('load', (event) => {
+              if ((event.target as Element).tagName === 'LINK') show();
+            }, true);",
+        ),
+        ("app/app.css", "@import 'theme/colors.css';"),
+    ]);
+    project.libraries[0]["deps"] = json!({"theme": "theme@1.0.0"});
+    project.libraries[0]["srcs"]["app/app.css"] = json!("app/app.css");
+    project.libraries[0]["exports"] = json!({".": "app/main.ts"});
+    let page = Page::open(&project);
+
+    // Act: edit the imported npm stylesheet.
+    let first = page.next();
+    edit(&project, "npm/theme@1.0.0/colors.css", "html { color: rgb(2, 2, 2); }");
+    let second = page.next();
+
+    // Assert: the same page updates with the edited npm stylesheet.
+    let colors = [first, second].map(|report| report.replace("%2C", ","));
+    assert_eq!(colors, ["rgb(1, 1, 1) 1", "rgb(2, 2, 2) 2"]);
 }
 
 #[test]
@@ -318,6 +637,8 @@ fn dev_follows_generated_file_that_moves() {
     // Arrange: a running dev server whose spec is a symlink, as in Buck2's output directory.
     let mut project = game();
     let port = start(&project);
+    let mut events = Events::open(port);
+    events.next();
     let before = get(port, "/game.wasm").1;
     project.write(&[("rebuilt/game.wasm", "new")]);
     project.bundle["static_files"]["game.wasm"] = json!("rebuilt/game.wasm");
@@ -326,8 +647,317 @@ fn dev_follows_generated_file_that_moves() {
     // Act: point the spec at a build that wrote the binary somewhere else.
     fs::remove_file(project.root().join("dev.json")).unwrap();
     symlink(project.root().join("rebuilt/dev.json"), project.root().join("dev.json")).unwrap();
+    events.next();
     let after = get(port, "/game.wasm").1;
 
     // Assert: the new binary is served.
     assert_eq!((before, after), (WASM.to_vec(), b"new".to_vec()));
+}
+
+#[test]
+fn dev_drops_deleted_static_file_after_restart() {
+    // Arrange: a running server with a static file that will be removed on rebuild.
+    let mut project = game();
+    let port = start(&project);
+    let mut events = Events::open(port);
+    events.next();
+    let before = get(port, "/game.wasm").0;
+    project.bundle["static_files"].as_object_mut().unwrap().remove("game.wasm");
+    project.write(&[("rebuilt/dev.json", &spec(&project).to_string())]);
+
+    // Act: replace the spec so the server restarts without `game.wasm`.
+    fs::rename(project.root().join("rebuilt/dev.json"), project.root().join("dev.json")).unwrap();
+    events.next();
+    let after = get(port, "/game.wasm").0;
+
+    // Assert: the removed file is no longer served.
+    assert!(before.starts_with("HTTP/1.1 200"), "{before}");
+    assert!(after.starts_with("HTTP/1.1 404"), "{after}");
+}
+
+#[test]
+fn dev_recovers_after_peer_conflict_removed() {
+    // Arrange: a package needing a single `shared`, with two versions declared as deps.
+    let mut project = game()
+        .package(
+            "user@1.0.0",
+            &[
+                ("package.json", r#"{"main":"index.js","peerDependencies":{"shared":"*"}}"#),
+                ("index.js", "exports.ok = true;"),
+            ],
+            json!({}),
+        )
+        .package(
+            "shared@1.0.0",
+            &[("package.json", r#"{"main":"index.js"}"#), ("index.js", "exports.v = 1;")],
+            json!({}),
+        )
+        .package(
+            "shared@2.0.0",
+            &[("package.json", r#"{"main":"index.js"}"#), ("index.js", "exports.v = 2;")],
+            json!({}),
+        );
+    project.libraries[0]["deps"] = json!({
+        "user": "user@1.0.0",
+        "shared-one": "shared@1.0.0",
+        "shared-two": "shared@2.0.0",
+    });
+    project.write(&[("app/main.ts", "import 'user'; import 'shared-one';")]);
+    let port = start(&project);
+    let mut events = Events::open(port);
+    let initial = events.next();
+
+    // Act: introduce a second copy of `shared`, then remove it.
+    edit(&project, "app/main.ts", "import 'user'; import 'shared-one'; import 'shared-two';");
+    let conflict = events.next();
+    edit(&project, "app/main.ts", "import 'user'; import 'shared-one';");
+    let recovered = events.next();
+
+    // Assert: the conflict fails and removing the duplicate recovers.
+    assert!(initial["error"].is_null(), "{initial}");
+    assert!(conflict["error"].as_str().unwrap_or("").contains("single `shared`"), "{conflict}");
+    assert!(recovered["error"].is_null(), "{recovered}");
+}
+
+#[test]
+fn dev_switches_peer_package_version_without_false_conflict() {
+    // Arrange: a server starting with `shared@2.0.0`, with `user` and `shared@1.0.0` also declared.
+    let mut project = game()
+        .package(
+            "user@1.0.0",
+            &[
+                ("package.json", r#"{"main":"index.js","peerDependencies":{"shared":"*"}}"#),
+                ("index.js", "exports.ok = true;"),
+            ],
+            json!({}),
+        )
+        .package(
+            "shared@1.0.0",
+            &[("package.json", r#"{"main":"index.js"}"#), ("index.js", "exports.v = 1;")],
+            json!({}),
+        )
+        .package(
+            "shared@2.0.0",
+            &[("package.json", r#"{"main":"index.js"}"#), ("index.js", "exports.v = 2;")],
+            json!({}),
+        );
+    project.libraries[0]["deps"] = json!({
+        "user": "user@1.0.0",
+        "shared-one": "shared@1.0.0",
+        "shared-two": "shared@2.0.0",
+    });
+    project.write(&[("app/main.ts", "import { v } from 'shared-two'; report(String(v));")]);
+    let port = start(&project);
+    let mut events = Events::open(port);
+    let initial = events.next();
+
+    // Act: switch from `shared@2.0.0` to `user` + `shared@1.0.0`.
+    edit(
+        &project,
+        "app/main.ts",
+        "import { ok } from 'user'; import { v } from 'shared-one'; report(String(ok) + v);",
+    );
+    let switched = events.next();
+
+    // Assert: no stale `shared@2.0.0` triggers a false peer conflict.
+    assert!(initial["error"].is_null(), "{initial}");
+    assert!(switched["error"].is_null(), "{switched}");
+}
+
+#[test]
+fn dev_restarts_when_package_manifest_changes() {
+    // Arrange: an npm package whose `main` points at `one.js`.
+    let mut project = game().package(
+        "greet@1.0.0",
+        &[
+            ("package.json", r#"{"main":"one.js"}"#),
+            ("one.js", "exports.text = 'one';"),
+            ("two.js", "exports.text = 'two';"),
+        ],
+        json!({}),
+    );
+    project.libraries[0]["deps"] = json!({"greet": "greet@1.0.0"});
+    project.write(&[("app/main.ts", "import { text } from 'greet'; report(text);")]);
+    let port = start(&project);
+    let mut events = Events::open(port);
+    events.next();
+    let before = String::from_utf8(get(port, "/app.mjs").1).unwrap();
+
+    // Act: point `package.json` at `two.js`.
+    edit(&project, "npm/greet@1.0.0/package.json", r#"{"main":"two.js"}"#);
+    events.next();
+    let after = String::from_utf8(get(port, "/app.mjs").1).unwrap();
+
+    // Assert: the server rebuilt against the new manifest.
+    assert!(before.contains("one") && after.contains("two"), "{before}{after}");
+}
+
+#[test]
+fn dev_reloads_js_edit_when_bundle_has_dynamic_styles() {
+    // Arrange: an app that lazily imports a module with its own stylesheet.
+    let mut project = game();
+    project.write(&[
+        ("app/main.ts", "report('first'); globalThis.loadLazy = () => import('./lazy'); import.meta.hot?.accept();"),
+        ("app/lazy.ts", "import './lazy.css'; export const value = 1;"),
+        ("app/lazy.css", "html { color: rgb(3, 3, 3); }"),
+    ]);
+    project.libraries[0]["srcs"]["app/lazy.ts"] = json!("app/lazy.ts");
+    project.libraries[0]["srcs"]["app/lazy.css"] = json!("app/lazy.css");
+    let port = start(&project);
+    let mut events = Events::open(port);
+    events.next();
+
+    // Act: edit the entry JS module.
+    edit(
+        &project,
+        "app/main.ts",
+        "report('second'); globalThis.loadLazy = () => import('./lazy'); import.meta.hot?.accept();",
+    );
+    let event = events.next();
+
+    // Assert: the update requests a reload instead of applying an unwrapped HMR patch.
+    assert_eq!(event["isHot"], false, "{event}");
+}
+
+#[test]
+fn hmr_runtime_reloads_cycles_and_dedupes_multi_dep_accept() {
+    // Arrange: a minimal DevRuntime stub loaded with the real `hmr.js` in a browser.
+    let hmr = include_str!("../src/hmr.js");
+    let script = format!(
+        r#"<!doctype html><script>
+        let importers = {{}};
+        let versions = {{}};
+        let events = [];
+        class DevRuntime {{
+          getImporters(id) {{ return importers[id] ?? []; }}
+          isExecuted() {{ return true; }}
+          hasFactory() {{ return true; }}
+          removeModuleCache(id) {{ events.push(`remove:${{id}}`); }}
+          initModule(id) {{ events.push(`init:${{id}}`); return `${{id}}@${{versions[id]}}`; }}
+        }}
+        {hmr}
+        const rt = globalThis.__rolldown_runtime__;
+        importers = {{ a: ['b'], b: ['a'] }};
+        const cycleOk = rt.applyEdit(['a']);
+        importers = {{ a: ['main'], b: ['main'], main: [] }};
+        versions = {{ a: 2, b: 2 }};
+        events = [];
+        const mainHot = rt.hooks.createModuleHotContext('main');
+        const calls = [];
+        mainHot.accept(['a', 'b'], (mods) => {{ calls.push([mods, [...events]]); }});
+        const multiOk = rt.applyEdit(['a', 'b']);
+        importers = {{ a: ['b'], b: ['a'] }};
+        const cycleDisposed = [];
+        const cycleCallbacks = [];
+        const aHot = rt.hooks.createModuleHotContext('a');
+        aHot.dispose(() => cycleDisposed.push('a'));
+        aHot.accept('b', () => cycleCallbacks.push('a->b'));
+        const cycleAcceptOk = rt.applyEdit(['a']);
+        importers = {{ a: [], b: ['a'] }};
+        const simDisposed = [];
+        const simCallbacks = [];
+        const simAHot = rt.hooks.createModuleHotContext('a');
+        simAHot.dispose(() => simDisposed.push('a'));
+        simAHot.accept('b', () => simCallbacks.push('a->b'));
+        const simOk = rt.applyEdit(['a', 'b']);
+        importers = {{ child: ['parent'], parent: [] }};
+        const disposed = [];
+        const childHot = rt.hooks.createModuleHotContext('child');
+        childHot.dispose(() => disposed.push('v1'));
+        const parentHot = rt.hooks.createModuleHotContext('parent');
+        parentHot.accept('child', () => {{}});
+        const firstDisposeOk = rt.applyEdit(['child']);
+        const secondDisposeOk = rt.applyEdit(['child']);
+        report(JSON.stringify({{
+          cycleOk,
+          multiOk,
+          calls,
+          cycleAcceptOk,
+          cycleDisposed,
+          cycleCallbacks,
+          simOk,
+          simDisposed,
+          simCallbacks,
+          firstDisposeOk,
+          secondDisposeOk,
+          disposed,
+        }}));
+        </script>"#
+    );
+    let reports = TcpListener::bind("127.0.0.1:0").unwrap();
+    reports.set_nonblocking(true).unwrap();
+    let report_addr = reports.local_addr().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_addr = server.local_addr().unwrap();
+    let page = script.replace(
+        "report(",
+        &format!("((text) => {{ new Image().src = 'http://{report_addr}/' + encodeURIComponent(text); }})("),
+    );
+    thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut header = String::new();
+            while reader.read_line(&mut header).unwrap_or(0) > 0 && header != "\r\n" {
+                header.clear();
+            }
+            let (status, body) = if first.starts_with("GET / ") {
+                ("200 OK", page.as_str())
+            } else {
+                ("404 Not Found", "")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let program = env::var("ROLLDOWN_BROWSER").unwrap_or_else(|_| "google-chrome".into());
+    let profile = Project::new();
+    let browser = Command::new(program)
+        .env("HOME", profile.root())
+        .args(["--headless=new", "--no-sandbox", "--no-first-run"])
+        .arg(format!("--user-data-dir={}", profile.root().display()))
+        .arg(format!("http://{server_addr}/"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let page_guard = Page { browser, reports };
+
+    // Act: read the browser's report.
+    let encoded = page_guard.next();
+    let decoded = encoded
+        .replace("%7B", "{")
+        .replace("%7D", "}")
+        .replace("%22", "\"")
+        .replace("%3A", ":")
+        .replace("%2C", ",")
+        .replace("%5B", "[")
+        .replace("%5D", "]")
+        .replace("%40", "@");
+    let reported: Value = serde_json::from_str(&decoded).unwrap();
+
+    // Assert: pure cycle reloads, multi-dep accept fires once after both modules init,
+    // and outdated importers neither dispose nor fire stale accept callbacks.
+    assert_eq!(reported["cycleOk"], false, "{reported}");
+    assert_eq!(reported["multiOk"], true, "{reported}");
+    assert_eq!(
+        reported["calls"],
+        json!([[["a@2", "b@2"], ["remove:a", "remove:b", "init:a", "init:b"]]]),
+        "{reported}"
+    );
+    assert_eq!(reported["cycleAcceptOk"], false, "{reported}");
+    assert_eq!(reported["cycleDisposed"], json!([]), "{reported}");
+    assert_eq!(reported["cycleCallbacks"], json!([]), "{reported}");
+    assert_eq!(reported["simOk"], false, "{reported}");
+    assert_eq!(reported["simDisposed"], json!([]), "{reported}");
+    assert_eq!(reported["simCallbacks"], json!([]), "{reported}");
+    assert_eq!(reported["firstDisposeOk"], true, "{reported}");
+    assert_eq!(reported["secondDisposeOk"], true, "{reported}");
+    assert_eq!(reported["disposed"], json!(["v1"]), "{reported}");
 }

@@ -1,6 +1,6 @@
 load("//buck2:rust_deps.bzl", "rust_deps")
 
-_SRCS = glob(["src/*.rs"]) + ["src/dev.html"]
+_SRCS = glob(["src/*.rs"]) + ["src/dev.html", "src/hmr.js"]
 
 _DEPS = [
     "//graph:graph",
@@ -27,6 +27,7 @@ _DEPS = [
     "rayon",
     "rolldown",
     "rolldown_common",
+    "rolldown_dev",
     "rolldown_error",
     "rolldown_plugin",
     "rolldown_sourcemap",
@@ -76,7 +77,7 @@ rust_library(
 [
     rust_test(
         name = name + "_test",
-        srcs = ["tests/%s.rs" % name],
+        srcs = ["tests/%s.rs" % name] + (["src/hmr.js"] if name == "dev" else []),
         crate_root = "tests/%s.rs" % name,
         edition = "2024",
         deps = [

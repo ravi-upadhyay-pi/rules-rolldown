@@ -6,12 +6,13 @@
 //! [`compile`]: crate::compile
 
 use crate::compile::{
-    Compiled, CompiledModule, Content, Purpose, compile_code, is_plain_typescript, load_or_compile,
-    matches_any,
+    Compiled, CompiledModule, Content, Purpose, compile_again, compile_code, is_plain_typescript,
+    load_or_compile, matches_any,
 };
 use crate::css::{self, CssHost, Stylesheet};
 use crate::manifest::{
-    Bundle, Entry, Format, Library, Loader, Mode, Platform, matches_virtual, write_file,
+    Bundle, Entry, Format, Library, Loader, Mode, Platform, is_declaration, matches_virtual,
+    write_file,
 };
 use crate::npm::{NpmModule, NpmResolver, NpmTarget};
 use crate::options::bundler_options;
@@ -21,31 +22,34 @@ use crate::plugins::{VIRTUAL, bundle_plugins};
 use crate::resolve::{Graph, Node, Target, cell_relative_path, is_relative};
 use crate::stylesheets::StyleFiles;
 use crate::tsconfig::{EmitOptions, Jsx};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use arcstr::ArcStr;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 pub(crate) use library_graph::resolve::normalize_path as normalize;
 use nodejs_built_in_modules::is_nodejs_builtin_module;
 use rayon::prelude::*;
-use rolldown::{Bundler, InputItem};
+use rolldown::{Bundler, BundlerOptions, InputItem};
 use rolldown_common::side_effects::HookSideEffects;
 use rolldown_common::{
     EmittedAsset, ImportKind, ModuleType, Output, RUNTIME_MODULE_KEY, ResolvedExternal, StrOrBytes,
+    WatcherChangeKind,
 };
 use rolldown_error::{BuildDiagnostic, DiagnosticOptions, EventKind};
 use rolldown_plugin::{
-    HookGenerateBundleArgs, HookLoadArgs, HookLoadOutput, HookLoadReturn, HookNoopReturn,
-    HookRenderChunkArgs, HookRenderChunkReturn, HookResolveFileUrlArgs, HookResolveFileUrlReturn,
-    HookResolveIdArgs, HookResolveIdOutput, HookResolveIdReturn, HookUsage, Plugin, PluginContext,
-    PluginHookMeta, PluginOrder, Pluginable, SharedLoadPluginContext,
+    HookBuildStartArgs, HookGenerateBundleArgs, HookHotUpdateArgs, HookHotUpdateReturn,
+    HookLoadArgs, HookLoadOutput, HookLoadReturn, HookNoopReturn, HookRenderChunkArgs,
+    HookRenderChunkReturn, HookResolveFileUrlArgs, HookResolveFileUrlReturn, HookResolveIdArgs,
+    HookResolveIdOutput, HookResolveIdReturn, HookUsage, Plugin, PluginContext, PluginHookMeta,
+    PluginOrder, Pluginable, SharedLoadPluginContext,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::iter;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use tokio::runtime::Runtime;
 
 const IGNORED: &str = "\0ignored";
@@ -57,10 +61,32 @@ pub struct Linked {
     pub outputs: Vec<Output>,
     /// Entry name to the stylesheets that a page with it loads, in order.
     pub stylesheets: BTreeMap<String, Vec<String>>,
+    /// Whether dynamic imports load stylesheets of their own.
+    pub has_dynamic_styles: bool,
 }
 
 /// Links `bundle`. Paths in the manifest are relative to `root`.
 pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Linked> {
+    let Prepared { host, options, plugins } = prepare(root, bundle, registry)?;
+    let output = Runtime::new()?.block_on(async {
+        Bundler::with_plugins(options, plugins)
+            .map_err(|errors| host.describe(&errors))?
+            .generate()
+            .await
+            .map_err(|errors| host.describe(&errors))
+    })?;
+    host.finish(output.assets, output.warnings)
+}
+
+/// What Rolldown needs to link a bundle.
+pub(crate) struct Prepared {
+    pub host: Arc<Host>,
+    pub options: BundlerOptions,
+    pub plugins: Vec<Arc<dyn Pluginable>>,
+}
+
+/// Compiles the libraries of `bundle` and describes the link to Rolldown.
+pub(crate) fn prepare(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Prepared> {
     let host = Arc::new(Host::new(root, bundle, registry)?);
     let input = host.entries.iter();
     let input = input.map(|(name, id)| InputItem { name: Some(name.clone()), import: id.clone() });
@@ -69,32 +95,8 @@ pub fn link(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Linked>
     let mut plugins: Vec<Arc<dyn Pluginable>> = vec![Arc::clone(&host) as Arc<dyn Pluginable>];
     plugins.extend(bundle_plugins(registry, bundle, collected, &host)?);
     plugins.push(Arc::new(DenyFallback { host: Arc::clone(&host) }));
-    let describe =
-        |errors: &[BuildDiagnostic]| anyhow!("{}: {}", bundle.label, render(errors, root));
     let options = bundler_options(root, bundle, input, &host);
-    let output = Runtime::new()?.block_on(async {
-        Bundler::with_plugins(options, plugins)
-            .map_err(|errors| describe(&errors))?
-            .generate()
-            .await
-            .map_err(|errors| describe(&errors))
-    })?;
-    let (unresolved, warnings): (Vec<_>, Vec<_>) = output
-        .warnings
-        .into_iter()
-        .partition(|warning| matches!(warning.kind(), EventKind::UnresolvedImport));
-    ensure!(unresolved.is_empty(), describe(&unresolved));
-    ensure!(warnings.is_empty() || !bundle.fail_on_warnings, describe(&warnings));
-    if !warnings.is_empty() {
-        eprintln!("warning: {}", describe(&warnings));
-    }
-    host.check_peers().with_context(|| bundle.label.clone())?;
-    let mut names = HashSet::new();
-    for output in &output.assets {
-        let name = output.filename();
-        ensure!(names.insert(name), "{}: two outputs are called {name}", bundle.label);
-    }
-    Ok(Linked { outputs: output.assets, stylesheets: host.output.stylesheets() })
+    Ok(Prepared { host, options, plugins })
 }
 
 /// Writes linked files and the bundle's static files to `out`.
@@ -185,6 +187,21 @@ pub(crate) fn expand(mut pending: Vec<(String, PathBuf)>) -> Result<Vec<(String,
     Ok(found)
 }
 
+/// Name and code of the modules that plugins made up.
+fn virtual_modules(compiled: &Compiled) -> BTreeMap<String, String> {
+    let modules = compiled.virtual_imports.values().map(|name| (name, &compiled.modules[name]));
+    modules
+        .filter_map(|(name, module)| match &module.content {
+            Content::Text(code, _) => Some((name.clone(), code.clone())),
+            Content::File(_) => None,
+        })
+        .collect()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn render(errors: &[BuildDiagnostic], root: &Path) -> String {
     let options = DiagnosticOptions { cwd: root.to_path_buf() };
     let errors = errors.iter();
@@ -196,9 +213,11 @@ fn render(errors: &[BuildDiagnostic], root: &Path) -> String {
 /// Merges what each library's plugins collected, in dependency order.
 fn collect(host: &Host) -> BTreeMap<String, Collected> {
     let mut merged: BTreeMap<String, Collected> = BTreeMap::new();
-    for (plugin, collected) in host.compiled.iter().flat_map(|library| &library.collected) {
-        let target = merged.entry(plugin.clone()).or_default();
-        target.0.extend(collected.0.iter().cloned());
+    for index in 0..host.compiled.len() {
+        for (plugin, collected) in &host.library(index).collected {
+            let target = merged.entry(plugin.clone()).or_default();
+            target.0.extend(collected.0.iter().cloned());
+        }
     }
     merged
 }
@@ -217,7 +236,17 @@ pub(crate) struct Host {
     pub(crate) root: PathBuf,
     graph: Graph,
     /// Same order as `graph.libraries`.
-    compiled: Vec<Compiled>,
+    compiled: Vec<RwLock<Compiled>>,
+    /// File on disk to the library and the logical path of each source that is not compiled.
+    sources: HashMap<PathBuf, (usize, String)>,
+    /// Sources that changed and do not compile.
+    outdated: Mutex<BTreeSet<(usize, String)>>,
+    is_stale: AtomicBool,
+    needs_restart_on_update: AtomicBool,
+    registry: Registry,
+    purpose: Purpose,
+    label: String,
+    fail_on_warnings: bool,
     /// npm package directory to its position in `graph.packages`.
     packages: HashMap<PathBuf, usize>,
     npm: NpmResolver,
@@ -244,8 +273,6 @@ pub(crate) struct Host {
     static_files: BTreeSet<String>,
     /// Whether all code is at the top of the output, so that URLs relative to it are the same.
     is_output_flat: bool,
-    /// npm packages with at least one loaded module.
-    loaded_packages: Mutex<BTreeSet<usize>>,
     /// Id of each module that a bundle plugin provides to the name of that plugin.
     virtual_modules: Mutex<HashMap<String, String>>,
     /// Chunk name to what bundle plugins add to it.
@@ -278,6 +305,93 @@ pub(crate) struct Added {
 }
 
 impl Host {
+    pub(crate) fn describe(&self, errors: &[BuildDiagnostic]) -> Error {
+        anyhow!("{}: {}", self.label, render(errors, &self.root))
+    }
+
+    /// Checks what Rolldown linked.
+    pub(crate) fn finish(
+        &self,
+        outputs: Vec<Output>,
+        warnings: Vec<BuildDiagnostic>,
+    ) -> Result<Linked> {
+        let (unresolved, warnings): (Vec<_>, Vec<_>) = warnings
+            .into_iter()
+            .partition(|warning| matches!(warning.kind(), EventKind::UnresolvedImport));
+        ensure!(unresolved.is_empty(), self.describe(&unresolved));
+        ensure!(warnings.is_empty() || !self.fail_on_warnings, self.describe(&warnings));
+        if !warnings.is_empty() {
+            eprintln!("warning: {}", self.describe(&warnings));
+        }
+        self.check_peers(&outputs).with_context(|| self.label.clone())?;
+        let mut names = HashSet::new();
+        for output in &outputs {
+            let name = output.filename();
+            ensure!(names.insert(name), "{}: two outputs are called {name}", self.label);
+        }
+        let has_dynamic_styles =
+            lock(&self.style_files).as_ref().is_some_and(|styles| !styles.dynamic.is_empty());
+        Ok(Linked { outputs, stylesheets: self.output.stylesheets(), has_dynamic_styles })
+    }
+
+    /// Reads a source that changed on disk again. Fails until every changed source compiles, even if
+    /// another one was edited since.
+    fn update(&self, file: &Path) -> Result<()> {
+        let file = normalize_key(file);
+        let is_package_manifest = file.file_name().is_some_and(|name| name == "package.json")
+            && file.ancestors().any(|parent| self.packages.contains_key(parent));
+        if is_package_manifest || self.needs_restart_on_update.load(Ordering::Relaxed) {
+            self.is_stale.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
+        *lock(&self.style_files) = None;
+        lock(&self.stylesheets).clear();
+        lock(&self.added).clear();
+        self.output.forget_emitted();
+        let mut outdated = lock(&self.outdated);
+        outdated.extend(self.sources.get(&file).cloned());
+        while let Some((index, path)) = outdated.first().cloned() {
+            let library = &self.graph.libraries[index];
+            let mut compiled = self.compiled[index].write().unwrap_or_else(PoisonError::into_inner);
+            let before = (
+                compiled.collected.clone(),
+                compiled.virtual_imports.clone(),
+                virtual_modules(&compiled),
+            );
+            compile_again(
+                &self.root,
+                library,
+                self.mode,
+                &self.registry,
+                self.purpose,
+                &path,
+                &mut compiled,
+            )
+            .with_context(|| format!("{}: {path}", library.id))?;
+            if before
+                != (
+                    compiled.collected.clone(),
+                    compiled.virtual_imports.clone(),
+                    virtual_modules(&compiled),
+                )
+            {
+                self.is_stale.store(true, Ordering::Relaxed);
+            }
+            outdated.pop_first();
+        }
+        Ok(())
+    }
+
+    /// Whether an edit changed what plugins were given when the link was prepared, or a module that is
+    /// not a file, so that only preparing it again helps.
+    pub(crate) fn is_stale(&self) -> bool {
+        self.is_stale.load(Ordering::Relaxed)
+    }
+
+    fn library(&self, index: usize) -> RwLockReadGuard<'_, Compiled> {
+        self.compiled[index].read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn new(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Host> {
         let root = normalize_key(root);
         let graph =
@@ -294,7 +408,17 @@ impl Host {
         }
         let purpose = Purpose::Link { sourcemap: bundle.sourcemap.is_some() };
         let compile = |library| load_or_compile(&root, library, bundle.mode, registry, purpose);
-        let compiled = graph.libraries.par_iter().map(compile).collect::<Result<_>>()?;
+        let compiled =
+            graph.libraries.par_iter().map(compile).map(|compiled| compiled.map(RwLock::new));
+        let compiled = compiled.collect::<Result<_>>()?;
+        let raw =
+            graph.libraries.iter().enumerate().filter(|(_, library)| library.compiled.is_none());
+        let sources = raw.flat_map(|(index, library)| {
+            let srcs = library.srcs.iter().filter(|(path, _)| !is_declaration(path));
+            let root = root.as_path();
+            srcs.map(move |(path, file)| (normalize_key(&root.join(file)), (index, path.clone())))
+        });
+        let sources = sources.collect();
         let packages = graph.packages.iter().enumerate();
         let packages = packages
             .map(|(index, package)| (normalize_key(&root.join(&package.directory)), index))
@@ -311,6 +435,14 @@ impl Host {
             root,
             graph,
             compiled,
+            sources,
+            outdated: Mutex::default(),
+            is_stale: AtomicBool::default(),
+            needs_restart_on_update: AtomicBool::default(),
+            registry: registry.clone(),
+            purpose,
+            label: bundle.label.clone(),
+            fail_on_warnings: bundle.fail_on_warnings,
             packages,
             npm,
             platform: bundle.platform,
@@ -329,7 +461,6 @@ impl Host {
             allow_node_builtins: bundle.allow_node_builtins,
             static_files,
             is_output_flat: is_output_flat(bundle),
-            loaded_packages: Mutex::default(),
             virtual_modules: Mutex::default(),
             added: Mutex::default(),
         };
@@ -387,13 +518,16 @@ impl Host {
 
     /// Records that `plugin` provides the module `id`, which nothing else may provide.
     pub(crate) fn add_virtual_module(&self, id: &str, plugin: &str) -> Result<()> {
-        ensure!(
-            self.owner(id).is_none() && id != IGNORED,
-            "plugin `{plugin}` resolved an import to {id}, which it does not own"
-        );
-        let mut modules = self.virtual_modules.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.owner(id).is_some() || id == IGNORED {
+            self.needs_restart_on_update.store(true, Ordering::Relaxed);
+            bail!("plugin `{plugin}` resolved an import to {id}, which it does not own");
+        }
+        let mut modules = lock(&self.virtual_modules);
         let owner = modules.entry(id.into()).or_insert_with(|| plugin.into());
-        ensure!(owner == plugin, "plugins `{owner}` and `{plugin}` both provide `{id}`");
+        if owner != plugin {
+            self.needs_restart_on_update.store(true, Ordering::Relaxed);
+            bail!("plugins `{owner}` and `{plugin}` both provide `{id}`");
+        }
         Ok(())
     }
 
@@ -407,7 +541,7 @@ impl Host {
         let Some(text) = text else {
             return;
         };
-        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut added = lock(&self.added);
         let place = place(added.entry(chunk.clone()).or_default());
         *place =
             Some(place.take().map_or_else(|| text.clone(), |before| format!("{before}\n{text}")));
@@ -415,7 +549,7 @@ impl Host {
 
     /// What plugins added to `chunk`.
     pub(crate) fn added_to_chunk(&self, chunk: &ArcStr) -> Added {
-        let added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        let added = lock(&self.added);
         added.get(chunk).cloned().unwrap_or_default()
     }
 
@@ -466,7 +600,7 @@ impl Host {
 
     /// Name of the bundle plugin that provides the module `id`.
     pub(crate) fn virtual_module_owner(&self, id: &str) -> Option<String> {
-        let modules = self.virtual_modules.lock().unwrap_or_else(PoisonError::into_inner);
+        let modules = lock(&self.virtual_modules);
         modules.get(id).cloned()
     }
 
@@ -496,7 +630,7 @@ impl Host {
         is_require: bool,
     ) -> Result<Option<HookResolveIdOutput>> {
         let library = &self.graph.libraries[importer];
-        if let Some(name) = self.compiled[importer].virtual_imports.get(specifier) {
+        if let Some(name) = self.library(importer).virtual_imports.get(specifier) {
             let id = format!("{VIRTUAL}{}|{name}", library.id);
             return Ok(Some(HookResolveIdOutput::from_id(id)));
         }
@@ -587,16 +721,15 @@ impl Host {
     }
 
     /// Reads a module as compiled code, compiling npm TypeScript on the way.
-    fn module(&self, id: &str) -> Result<Option<Cow<'_, CompiledModule>>> {
+    fn module(&self, id: &str) -> Result<Option<Arc<CompiledModule>>> {
         match self.owner(id) {
             None => Ok(None),
             Some(Owner::Library(library, path)) => {
-                let module = self.compiled[library].modules.get(path.as_ref());
-                Ok(Some(Cow::Borrowed(module.with_context(|| format!("no module {id}"))?)))
+                let module = self.library(library).modules.get(path.as_ref()).cloned();
+                Ok(Some(module.with_context(|| format!("no module {id}"))?))
             }
-            Some(Owner::Package(package)) => {
-                self.loaded_packages.lock().unwrap_or_else(PoisonError::into_inner).insert(package);
-                Ok(Some(Cow::Owned(read_package_module(id, self.mode, self.sourcemap)?)))
+            Some(Owner::Package(_)) => {
+                Ok(Some(Arc::new(read_package_module(id, self.mode, self.sourcemap)?)))
             }
         }
     }
@@ -613,9 +746,18 @@ impl Host {
         }
     }
 
-    /// Fails if a package that others expect to share, such as `react`, was loaded twice.
-    fn check_peers(&self) -> Result<()> {
-        let loaded = self.loaded_packages.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Fails if a package that others expect to share, such as `react`, appears twice in `outputs`.
+    fn check_peers(&self, outputs: &[Output]) -> Result<()> {
+        let mut loaded = BTreeSet::new();
+        for output in outputs {
+            if let Output::Chunk(chunk) = output {
+                for id in chunk.module_ids.iter().chain(&chunk.facade_module_id) {
+                    if let Some(Owner::Package(package)) = self.owner(id) {
+                        loaded.insert(package);
+                    }
+                }
+            }
+        }
         let packages: Vec<_> = loaded.iter().map(|index| &self.graph.packages[*index]).collect();
         for (package, index) in packages.iter().zip(loaded.iter()) {
             for peer in self.npm.peers(*index)? {
@@ -636,7 +778,7 @@ impl Host {
     pub(crate) fn loader(&self, id: &str) -> Option<Loader> {
         match self.owner(id)? {
             Owner::Library(library, path) => {
-                Some(self.compiled[library].modules.get(path.as_ref())?.loader)
+                Some(self.library(library).modules.get(path.as_ref())?.loader)
             }
             Owner::Package(_) => Some(Loader::for_path(id)),
         }
@@ -644,15 +786,15 @@ impl Host {
 
     /// The file behind a module that is copied into the output.
     pub(crate) fn binary_file(&self, id: &str) -> Result<Option<PathBuf>> {
-        Ok(match self.module(id)?.map(|module| module.into_owned().content) {
-            Some(Content::File(file)) => Some(file),
+        Ok(match self.module(id)?.as_deref() {
+            Some(CompiledModule { content: Content::File(file), .. }) => Some(file.clone()),
             _ => None,
         })
     }
 
     fn text(&self, id: &str) -> Result<String> {
-        match self.module(id)?.map(Cow::into_owned) {
-            Some(CompiledModule { content: Content::Text(code, _), .. }) => Ok(code),
+        match self.module(id)?.as_deref() {
+            Some(CompiledModule { content: Content::Text(code, _), .. }) => Ok(code.clone()),
             _ => bail!("{id} is not a text file"),
         }
     }
@@ -785,6 +927,40 @@ impl Plugin for Host {
             | HookUsage::ResolveFileUrl
             | HookUsage::RenderChunk
             | HookUsage::GenerateBundle
+            | HookUsage::BuildStart
+            | HookUsage::WatchChange
+            | HookUsage::HotUpdate
+    }
+
+    /// Rolldown does not watch what a plugin loads. Files of packages follow when they are loaded.
+    async fn build_start(
+        &self,
+        ctx: &PluginContext,
+        _args: &HookBuildStartArgs<'_>,
+    ) -> HookNoopReturn {
+        for file in self.sources.keys() {
+            ctx.add_watch_file(&file.to_string_lossy());
+        }
+        Ok(())
+    }
+
+    async fn watch_change(
+        &self,
+        _ctx: &PluginContext,
+        path: &str,
+        _event: WatcherChangeKind,
+    ) -> HookNoopReturn {
+        self.update(Path::new(path))
+    }
+
+    async fn hot_update(
+        &self,
+        _ctx: &PluginContext,
+        args: &HookHotUpdateArgs,
+    ) -> HookHotUpdateReturn {
+        let source = self.sources.get(&normalize_key(Path::new(args.file.as_str())));
+        let id = source.map(|(_, path)| self.id(path));
+        Ok(id.filter(|id| *id != args.file.as_str()).map(|id| vec![id.into()]))
     }
 
     async fn resolve_id(
@@ -798,10 +974,14 @@ impl Plugin for Host {
                 self.resolve_url(importer, args.specifier)
             }
             Some(importer) => self.resolve(importer, args.specifier, args.kind),
-            // Entries are ids produced by `entries`.
+            // Entries are ids produced by `entries`, and files that changed have their path on disk.
             None => {
                 if !args.is_entry {
                     return Ok(None);
+                }
+                if let Some((_, path)) = self.sources.get(&normalize_key(Path::new(args.specifier)))
+                {
+                    return Ok(Some(HookResolveIdOutput::from_id(self.id(path))));
                 }
                 let is_known = self.owner(args.specifier).is_some();
                 Ok(is_known.then(|| HookResolveIdOutput::from_id(args.specifier)))
@@ -831,6 +1011,13 @@ impl Plugin for Host {
             );
             return Ok(None);
         };
+        if let Some(Owner::Package(package)) = self.owner(args.id) {
+            ctx.add_watch_file(args.id);
+            let manifest = normalize_key(
+                &self.root.join(&self.graph.packages[package].directory).join("package.json"),
+            );
+            ctx.add_watch_file(&manifest.to_string_lossy());
+        }
         // `new URL("…", import.meta.url)` in a bundle with `url_assets`.
         let is_url = matches!(args.asserted_module_type, Some(ModuleType::Asset));
         ensure!(
@@ -852,11 +1039,18 @@ impl Plugin for Host {
                 (code.clone(), self.code_type(args.id), map)
             }
             (Content::Text(code, _), Loader::Json) => (code.clone(), ModuleType::Json, None),
-            (Content::Text(..), Loader::Css) if args.id.ends_with(".module.css") => {
+            (Content::Text(..), Loader::Css) => {
                 let sheet = self.stylesheet(args.id)?;
-                (css::classes_module(&sheet.classes), ModuleType::Js, None)
+                for file in &sheet.files {
+                    ctx.add_watch_file(&file.to_string_lossy());
+                }
+                let code = if args.id.ends_with(".module.css") {
+                    css::classes_module(&sheet.classes)
+                } else {
+                    String::new()
+                };
+                (code, ModuleType::Js, None)
             }
-            (Content::Text(..), Loader::Css) => (String::new(), ModuleType::Js, None),
             (Content::Text(code, _), _) => (code.clone(), ModuleType::Text, None),
             (Content::File(file), Loader::DataUrl) => {
                 (data_url_module(file, args.id)?, ModuleType::Js, None)
@@ -1026,7 +1220,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn host_normalizes_root_and_package_paths() {
+    fn host_normalizes_root_source_and_package_paths() {
         // Arrange: a project whose root, source, and package directory contain `.` and `..`.
         let temp = tempdir().unwrap();
         let workspace = temp.path().join("workspace");
@@ -1068,6 +1262,7 @@ mod tests {
 
         // Assert: package and source maps match normalized filesystem paths.
         assert_eq!(host.root, workspace);
+        assert!(host.sources.contains_key(&source_key));
         assert!(host.packages.contains_key(&cell.join("pkg")));
         assert!(matches!(host.owner(&package_file.to_string_lossy()), Some(Owner::Package(0))));
         assert!(matches!(host.owner(&source_key.to_string_lossy()), Some(Owner::Library(0, _))));

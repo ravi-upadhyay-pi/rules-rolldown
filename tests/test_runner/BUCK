@@ -1,3 +1,4 @@
+load("//buck2:rust_deps.bzl", "rust_deps")
 load("//:defs.bzl", "rolldown_bundle", "rolldown_lib", "rolldown_test", "tsconfig")
 
 _NODE_TYPES = ["//examples/basic_app:@types/node"]
@@ -81,4 +82,18 @@ rust_test(
         "NODE_BUNDLE": "$(location :failing_node)",
         "RUNNER": "$(location //cli:rolldown-runner)",
     },
+)
+
+rust_test(
+    name = "watch_test",
+    srcs = ["watch_test.rs"],
+    crate_root = "watch_test.rs",
+    edition = "2024",
+    run_env = {
+        "DOM": "$(location //happy_dom:happy_dom[happy_dom.mjs])",
+        "NODE": "$(location third_party//node:node)",
+        "RUNNER": "$(location //cli:rolldown-runner)",
+        "WATCH": "$(exe :isolated_test_watch)",
+    },
+    deps = rust_deps("tempfile"),
 )

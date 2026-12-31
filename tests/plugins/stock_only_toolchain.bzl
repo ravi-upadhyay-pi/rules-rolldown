@@ -4,22 +4,21 @@ load("//buck2:toolchain.bzl", "RolldownToolchainInfo")
 
 def _stock_only_toolchain_impl(ctx):
     base = ctx.attrs.base[RolldownToolchainInfo]
-    runner = ctx.actions.declare_output("runner")
-    ctx.actions.run(["false", runner.as_output()], category = "unbuildable_runner")
     return [
         DefaultInfo(),
         RolldownToolchainInfo(
             default_tsconfig = base.default_tsconfig,
             default_typecheck = base.default_typecheck,
             node = base.node,
-            runner = RunInfo(args = cmd_args(runner)),
+            # A program that does not exist only fails the actions that run it.
+            runner = RunInfo(args = cmd_args("custom-runner-must-not-run")),
             stock_runner = base.stock_runner,
             typechecker = base.typechecker,
         ),
     ]
 
 stock_only_toolchain = rule(
-    doc = "`base` with a custom runner that cannot be built.",
+    doc = "`base` with a custom runner that no action can run.",
     impl = _stock_only_toolchain_impl,
     attrs = {
         "base": attrs.toolchain_dep(providers = [RolldownToolchainInfo]),

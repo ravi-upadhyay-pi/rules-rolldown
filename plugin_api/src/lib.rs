@@ -10,6 +10,7 @@ use rolldown_plugin::Pluginable;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -88,21 +89,21 @@ pub trait LibraryPlugin: Send + Sync {
 }
 
 /// Data returned by [`LibraryPlugin::collect`], in dependency order and then path order.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Collected(pub Vec<(String, Value)>);
 
 /// Creates a library plugin from its options.
 pub type LibraryFactory =
-    Box<dyn Fn(&Map<String, Value>) -> Result<Box<dyn LibraryPlugin>> + Send + Sync>;
+    Arc<dyn Fn(&Map<String, Value>) -> Result<Box<dyn LibraryPlugin>> + Send + Sync>;
 /// Creates a bundle plugin from its options and the data its library side collected.
-pub type BundleFactory = Box<
+pub type BundleFactory = Arc<
     dyn Fn(&Map<String, Value>, Collected, HostContext) -> Result<Arc<dyn Pluginable>>
         + Send
         + Sync,
 >;
 
 /// Plugins linked into a runner, looked up by name.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Registry {
     /// Filled by [`Registry::library`], and read by the runner.
     #[doc(hidden)]
@@ -110,6 +111,13 @@ pub struct Registry {
     /// Filled by [`Registry::bundle`], and read by the runner.
     #[doc(hidden)]
     pub bundle: BTreeMap<&'static str, BundleFactory>,
+}
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        let names = (self.library.keys(), self.bundle.keys());
+        formatter.debug_tuple("Registry").field(&names).finish()
+    }
 }
 
 impl Registry {
@@ -121,7 +129,7 @@ impl Registry {
         name: &'static str,
     ) -> Result<()> {
         let factory: LibraryFactory =
-            Box::new(|options| Ok(Box::new(parse_options::<P>(options)?)));
+            Arc::new(|options| Ok(Box::new(parse_options::<P>(options)?)));
         let replaced = self.library.insert(name, factory);
         ensure!(replaced.is_none(), "two library plugins are registered as `{name}`");
         Ok(())
@@ -135,7 +143,7 @@ impl Registry {
         name: &'static str,
         create: fn(O, Collected, HostContext) -> P,
     ) -> Result<()> {
-        let factory: BundleFactory = Box::new(move |options, collected, context| {
+        let factory: BundleFactory = Arc::new(move |options, collected, context| {
             let state = context.state.clone();
             let plugin = create(parse_options(options)?, collected, context);
             Ok(Arc::new(Adapter { name, plugin, state }))

@@ -1,19 +1,47 @@
 <script>
 (() => {
-  const version = "VERSION";
+  const page = Math.random().toString(36).slice(2);
+  let version = "VERSION";
+  let needsReload = false;
   let overlay;
-  new EventSource("/__events").onmessage = ({ data }) => {
-    const latest = JSON.parse(data);
-    if (latest.version !== version) return location.reload();
+  const applyEdit = async ({ url, changed }) => {
+    try {
+      await import(url);
+      needsReload ||= !globalThis.__rolldown_runtime__.applyEdit(changed);
+    } catch (error) {
+      console.error(error);
+      needsReload = true;
+    }
+  };
+  const refreshStyles = () => {
+    for (const link of document.querySelectorAll("link[rel=stylesheet]")) {
+      if (new URL(link.href).origin !== location.origin) continue;
+      const latest = link.cloneNode();
+      latest.onload = latest.onerror = () => link.remove();
+      link.after(latest);
+    }
+  };
+  const showError = (error) => {
     overlay?.remove();
-    if (latest.error === null) return;
+    if (error === null) return;
     overlay = document.createElement("pre");
     overlay.id = "rolldown-error";
-    overlay.textContent = latest.error;
+    overlay.textContent = error;
     overlay.style.cssText =
       "position:fixed;inset:0;z-index:2147483647;margin:0;padding:2rem;overflow:auto;" +
       "background:#1b1b1f;color:#ff8080;font:14px/1.5 monospace;white-space:pre-wrap";
     document.documentElement.append(overlay);
+  };
+  const handle = async ({ edit, error, ...latest }) => {
+    if (edit) return applyEdit(edit);
+    if (latest.version !== version && (needsReload || !latest.isHot)) return location.reload();
+    version = latest.version;
+    if (latest.hasNewStyles) refreshStyles();
+    showError(error);
+  };
+  let handled = Promise.resolve();
+  new EventSource(`/__events?${page}`).onmessage = ({ data }) => {
+    handled = handled.then(() => handle(JSON.parse(data)));
   };
 })();
 </script>

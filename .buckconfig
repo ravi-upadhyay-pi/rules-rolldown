@@ -20,7 +20,7 @@ commit_hash = 7a15d2b0ffe7b8c1379d89d8aeb3b05ec63ec0fd
 
 [external_cell_third_party]
 git_origin = https://github.com/ravi-upadhyay-pi/third-party.git
-commit_hash = e5c6e6ae1f8440eca1e5fd0ac52a863a2c00b486
+commit_hash = 0857084b83087c8fb4f5ba0fe2dc95ff86478b9f
 
 # The Buck2 prelude refers to these names.
 [cell_aliases]

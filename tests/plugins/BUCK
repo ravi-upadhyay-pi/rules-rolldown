@@ -8,6 +8,7 @@ load(
     "rolldown_plugin",
     "rolldown_runner",
     "rolldown_test",
+    "rolldown_toolchain",
     "tsconfig",
 )
 load(":stock_only_toolchain.bzl", "stock_only_toolchain")
@@ -101,7 +102,7 @@ banner_plugin(
     text = "// stock",
 )
 
-# These build only because they use the stock runner.
+# These build only because they use the stock runner, as does `:stock_bundle_dev`.
 rolldown_lib(
     name = "stock",
     srcs = ["stock.ts"],
@@ -116,8 +117,6 @@ rolldown_bundle(
         # The link has no use for the plugin of a library that is already compiled.
         "typed": ":typed",
     },
-    # Browser bundles have a server that links from sources, which needs the plugin.
-    platform = "neutral",
     plugins = [
         ":banner",
         ":html",
@@ -130,4 +129,33 @@ rust_test(
     crate_root = "stock_bundle_test.rs",
     edition = "2024",
     run_env = {"BUNDLE": "$(location :stock_bundle)"},
+)
+
+rolldown_toolchain(
+    name = "evaluating",
+    runner = ":runner",
+    visibility = ["PUBLIC"],
+)
+
+rolldown_bundle(
+    name = "browser_bundle",
+    _toolchain = ":evaluating",
+    entry = ":typed",
+    # Otherwise unused code is left out, which is all of it.
+    entry_exports = True,
+)
+
+rust_test(
+    name = "browser_bundle_test",
+    srcs = ["browser_bundle_test.rs"],
+    crate_root = "browser_bundle_test.rs",
+    edition = "2024",
+    run_env = {
+        "BUNDLE": "$(location :browser_bundle)",
+        "CUSTOM_RUNNER": "$(exe :runner)",
+        "DEV": "$(exe :browser_bundle_dev)",
+        "DEV_WATCH": "$(exe :browser_bundle_dev_watch)",
+        "STOCK_DEV": "$(exe :stock_bundle_dev)",
+        "STOCK_RUNNER": "$(exe //cli:rolldown-runner)",
+    },
 )

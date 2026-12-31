@@ -24,6 +24,7 @@ _VERSIONS = {
     "rayon": "1.12.0",
     "rolldown": "1.2.4",
     "rolldown_common": "1.2.4",
+    "rolldown_dev": "1.2.4",
     "rolldown_error": "1.2.4",
     "rolldown_plugin": "1.2.4",
     "rolldown_sourcemap": "1.2.4",

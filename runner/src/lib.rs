@@ -4,6 +4,7 @@ pub mod check;
 pub mod compile;
 pub mod css;
 pub mod dev;
+mod engine;
 pub mod link;
 pub mod npm;
 mod options;
@@ -13,6 +14,7 @@ mod site;
 mod styles;
 mod stylesheets;
 pub mod test_runner;
+mod watch;
 
 pub use library_graph::{manifest, output, resolve, tsconfig};
 pub use rolldown_plugin_api as plugin;
@@ -21,7 +23,7 @@ use crate::compile::Purpose;
 use crate::dev::Address;
 use crate::manifest::{Bundle, CheckSpec, Library, Mode, VALIDATION_PASSED, read_json, write_file};
 use crate::plugin::Registry;
-use crate::test_runner::TestArgs;
+use crate::test_runner::TestOptions;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::env;
@@ -74,7 +76,20 @@ enum Command {
         address: Address,
     },
     /// Runs linked test entries.
-    Test(TestArgs),
+    Test {
+        /// Directory written by `bundle`.
+        #[arg(long)]
+        bundle: PathBuf,
+        #[command(flatten)]
+        options: TestOptions,
+    },
+    /// Runs test entries from raw sources, and again on change.
+    WatchTests {
+        #[arg(long)]
+        spec: PathBuf,
+        #[command(flatten)]
+        options: TestOptions,
+    },
 }
 
 /// Runs the command line with the plugins added by `register`.
@@ -111,6 +126,9 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
         }
         Command::Serve { bundle, address } => dev::serve_directory(&bundle, &address),
         Command::Dev { spec, address } => dev::dev(&root, &spec, registry, &address),
-        Command::Test(args) => test_runner::test(&args),
+        Command::Test { bundle, options } => test_runner::test(&bundle, &options),
+        Command::WatchTests { spec, options } => {
+            test_runner::watch_tests(&root, &spec, registry, options)
+        }
     }
 }

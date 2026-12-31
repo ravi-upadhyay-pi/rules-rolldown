@@ -117,6 +117,11 @@ impl BundleState {
         Ok(())
     }
 
+    /// Lets plugins emit the same files again when the bundle is linked again. For the host.
+    pub fn forget_emitted(&self) {
+        self.shared().emitted.clear();
+    }
+
     /// Entry name to its stylesheets, in the order in which a page loads them.
     pub fn stylesheets(&self) -> BTreeMap<String, Vec<String>> {
         self.shared().stylesheets.clone()
