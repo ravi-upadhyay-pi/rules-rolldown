@@ -1,5 +1,6 @@
 //! JSON contracts written by the build rules and read by the runner and type checker.
 
+use crate::output::{CodeSplitting, Filenames, Minify, Sourcemap};
 use crate::tsconfig::{CheckOptions, EmitOptions};
 use anyhow::{Context, Error, Result};
 use serde::de::DeserializeOwned;
@@ -149,9 +150,20 @@ pub struct Bundle {
     pub target: String,
     pub define: BTreeMap<String, String>,
     pub plugins: Vec<PluginUse>,
-    pub minify: bool,
-    pub sourcemap: bool,
+    pub minify: Minify,
+    /// Keeps the `name` of functions and classes.
+    pub keep_names: bool,
+    /// Removes exports of entries that nothing in the bundle uses.
+    pub drop_entry_exports: bool,
+    pub sourcemap: Option<Sourcemap>,
     pub single_file: bool,
+    pub code_splitting: Option<CodeSplitting>,
+    pub filenames: Filenames,
+    /// Copies files named by `new URL("…", import.meta.url)`.
+    pub url_assets: bool,
+    /// Skips parts of side-effect-free modules that only export from others.
+    pub lazy_barrel: bool,
+    pub fail_on_warnings: bool,
     /// Keeps the exact import order across chunks, at the cost of larger output.
     pub strict_execution_order: bool,
     /// Output path to a file or directory on disk, copied unchanged.

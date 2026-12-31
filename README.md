@@ -25,7 +25,7 @@ rolldown_lib(
     deps = [":ui", "//npm/react/19.1.0:react", "//npm/react-dom/19.1.0:react-dom"],
 )
 
-rolldown_bundle(name = "app", entry = ":main", minify = True)
+rolldown_bundle(name = "app", entry = ":main")
 
 rolldown_test(
     name = "ui_test",
@@ -42,8 +42,9 @@ rolldown_test(
 
 **`prebundle` and `rolldown_dev` change how fast a build is, never what the program does.**
 
-Each library is compiled one module at a time: `a.ts` becomes `a.mjs`, with its imports left exactly
-as written. `prebundle = True` runs that step as a separate cached action. Otherwise the same code
+Each library is compiled one module at a time: `a.tsx` becomes `a.mjs`, with its imports left exactly
+as written. TypeScript without JSX that needs no options of its library stays as it is, because
+Rolldown then replaces `enum` members with their values across files. `prebundle = True` runs that step as a separate cached action. Otherwise the same code
 runs in memory during the link. Rolldown therefore sees the same modules either way, and:
 
 - State in a shared library exists once, even when several prebundled libraries use it.
@@ -179,6 +180,54 @@ condition everywhere. A library works on every platform unless it sets `platform
 can serve a server-rendered bundle and a browser bundle. `neutral` means any JavaScript runtime: such
 a library can be part of every bundle, and such a bundle assumes neither a browser nor Node. A
 `define` on a library wins over the bundle's.
+
+### Output
+
+Production bundles are minified. `minify = False` leaves the code readable and still removes what
+cannot run. Bundles for browsers drop exports of their entries that nothing in the bundle uses; set
+`entry_exports = True` if other code imports the bundle. Bundles for Node keep the `name` of
+functions and classes, which `keep_names` decides elsewhere.
+
+```starlark
+load(
+    "@rules_rolldown//:defs.bzl",
+    "chunk_group",
+    "code_splitting",
+    "filenames",
+    "minify_options",
+    "rolldown_bundle",
+)
+
+rolldown_bundle(
+    name = "app",
+    entry = ":main",
+    code_splitting = code_splitting([
+        chunk_group("vendor", packages = ["react", "react-dom"]),
+        chunk_group("charts", files = ["charts/**"], min_size = 20000),
+    ]),
+    filenames = filenames(entry = "js/[name].js", chunk = "js/[name]-[hash].js"),
+    minify = minify_options(drop_console = True, drop_labels = ["DEV"]),
+    sourcemap = "hidden",
+)
+```
+
+| Attribute | Purpose |
+|---|---|
+| `minify_options(...)` | Turns off steps, removes `console` calls, labels, legal comments, or unused calls of functions you name as pure. |
+| `code_splitting(...)` | Puts packages and files, given as globs, into chunks of their own, with limits on size and sharing. |
+| `filenames(...)` | Templates for entries, chunks, and assets with `[name]` and `[hash]`. |
+| `sourcemap` | `True` or `file` for `.map` files, `inline`, or `hidden` for `.map` files that the code does not link to. |
+| `single_file` | Inlines dynamic imports. |
+| `url_assets` | Copies the files in `new URL("./game.wasm", import.meta.url)`, which are otherwise left as written. URLs of `static_files` stay, and need code at the top of the output. |
+| `lazy_barrel` | Skips unused parts of modules that only export from others and have no side effects. |
+| `fail_on_warnings` | Makes Rolldown's warnings errors. Buck2 shows warnings of successful actions with `-v 2,stderr`. |
+
+Files with known names are targets too: `:app[js/app.js]`, or `:app[index.html]` with `html_plugin`.
+Source maps name files by cell and package, such as `<cell>/ui/button.tsx` and
+`node_modules/react/index.js`, so they are the same on every machine.
+
+SVG files with the module type `dataurl` become text where that is shorter than Base64. Such a URL is
+safe in `url()` with and without quotes.
 
 ### Tests
 
@@ -353,8 +402,6 @@ To migrate a repository step by step:
 
 ## Limits
 
-- Assets are imported (`import logo from "./logo.svg"`). `new URL("./logo.svg", import.meta.url)` is
-  left as written, so its file is not copied.
 - With several entries or dynamic imports, shared chunks can run earlier than in the source order. Set
   `strict_execution_order = True` on the bundle to prevent that, at the cost of larger output.
 - Each entry gets one stylesheet, which includes the CSS of code it loads on demand.

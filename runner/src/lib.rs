@@ -6,13 +6,15 @@ pub mod css;
 pub mod dev;
 pub mod link;
 pub mod npm;
+mod options;
 mod plugins;
 mod serve;
 pub mod test_runner;
 
-pub use library_graph::{manifest, resolve, tsconfig};
+pub use library_graph::{manifest, output, resolve, tsconfig};
 pub use rolldown_plugin_api as plugin;
 
+use crate::compile::Purpose;
 use crate::manifest::{Bundle, CheckSpec, Library, Mode, VALIDATION_PASSED, read_json, write_file};
 use crate::plugin::Registry;
 use crate::test_runner::TestArgs;
@@ -89,7 +91,9 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
         }
         Command::Compile { spec, mode, out } => {
             let library: Library = read_json(&spec)?;
-            let compiled = compile::compile_library(&root, &library, mode, registry)?;
+            // Bundles with and without source maps use the same directory.
+            let purpose = Purpose::Link { sourcemap: true };
+            let compiled = compile::compile_library(&root, &library, mode, registry, purpose)?;
             compile::write_compiled(&compiled, &out)
         }
         Command::Bundle { spec, out } => {

@@ -725,7 +725,7 @@ fn bundle_plugin_hook_order_is_kept() {
 fn bundle_plugin_texts_survive_minifying() {
     // Arrange: comments that minifying would drop, on a minified bundle with a source map.
     let project = writers(&[json!({"text": "// first"}), json!({"text": "/* second */"})])
-        .bundle(json!({"minify": true, "sourcemap": true}));
+        .bundle(json!({"minify": true, "sourcemap": "file"}));
 
     // Act: link.
     let outputs = project.link(FORMS[0], Mode::Production).unwrap();

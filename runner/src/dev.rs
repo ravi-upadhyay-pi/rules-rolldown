@@ -5,6 +5,7 @@ use crate::manifest::{Bundle, read_json};
 use crate::plugin::Registry;
 use crate::serve::serve;
 use anyhow::{Context, Result};
+use rolldown_common::Output;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::TcpListener;
@@ -60,24 +61,27 @@ pub fn dev(root: &Path, spec: &Path, registry: &Registry, host: &str, port: u16)
 }
 
 fn build(root: &Path, bundle: &Bundle, registry: &Registry) -> Result<Files> {
-    let mut files = files(root, bundle, &link(root, bundle, registry)?)?;
+    let outputs = link(root, bundle, registry)?;
+    let mut files = files(root, bundle, &outputs)?;
     let page = files.remove("index.html");
-    let page = page.unwrap_or_else(|| default_page(&files, &bundle.label).into_bytes());
+    let page = page.unwrap_or_else(|| default_page(&outputs, &bundle.label).into_bytes());
     let page = [page.as_slice(), RELOAD.as_bytes()].concat();
     files.insert("index.html".into(), page);
     Ok(files)
 }
 
 /// A page loading every entry, for bundles without an HTML plugin.
-fn default_page(files: &Files, title: &str) -> String {
-    let tag = |path: &String| match path.rsplit_once('.') {
-        Some((_, "css")) => format!("<link rel=\"stylesheet\" href=\"/{path}\">\n"),
-        Some((name, "mjs" | "js")) if !name.starts_with("chunk-") => {
-            format!("<script type=\"module\" src=\"/{path}\"></script>\n")
+fn default_page(outputs: &[Output], title: &str) -> String {
+    let tag = |output: &Output| match output {
+        Output::Chunk(chunk) if chunk.is_entry && !chunk.filename.ends_with(".cjs") => {
+            format!("<script type=\"module\" src=\"/{}\"></script>\n", chunk.filename)
+        }
+        Output::Asset(asset) if asset.filename.ends_with(".css") => {
+            format!("<link rel=\"stylesheet\" href=\"/{}\">\n", asset.filename)
         }
         _ => String::new(),
     };
-    let tags: String = files.keys().map(tag).collect();
+    let tags: String = outputs.iter().map(tag).collect();
     format!(
         "<!doctype html>\n<meta charset=\"utf-8\">\n<title>{title}</title>\n<div id=\"root\"></div>\n{tags}"
     )

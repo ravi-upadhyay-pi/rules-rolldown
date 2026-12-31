@@ -1,8 +1,10 @@
 """Load-time tests for `//buck2:providers.bzl` and `//buck2:runner.bzl` plugin validation."""
 
+load("//buck2:bundle.bzl", "encode_bundle_options")
 load("//buck2:library.bzl", "library_source_paths", "unique_surfaces")
 load("//buck2:providers.bzl", "owned_path", "unique_artifact_map")
 load("//buck2:runner.bzl", "runner_plugins_error")
+load("//starlark:output.bzl", "code_splitting", "filenames", "minify_options")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_provider_helpers():
@@ -11,6 +13,7 @@ def check_provider_helpers():
     _unique_artifact_map_rejects_duplicate_paths()
     _library_source_paths_requires_matching_srcs_artifact()
     _dep_surfaces_dedupes_alias_labels_by_id()
+    _encode_bundle_options_rejects_raw_strings()
     _runner_plugins_error_rejects_builtin_and_missing_rust_lib()
 
 def _owned_path_scopes_by_cell_and_package():
@@ -66,3 +69,27 @@ def _dep_surfaces_dedupes_alias_labels_by_id():
         [surface_a, surface_b],
         unique_surfaces([("//ui:ui", surface_a), ("//ui:ui", surface_a), ("//util:util", surface_b)]),
     )
+
+def _encode_bundle_options_rejects_raw_strings():
+    encoded, error = encode_bundle_options("app", {
+        "minify": minify_options(drop_console = True),
+        "code_splitting": code_splitting([]),
+        "filenames": filenames(entry = "main.mjs"),
+    })
+    assert_eq(None, error)
+    assert_eq("string", type(encoded["minify"]))
+    assert_eq("string", type(encoded["code_splitting"]))
+    assert_eq("string", type(encoded["filenames"]))
+    bool_encoded, bool_error = encode_bundle_options("app", {"minify": False, "filenames": None})
+    assert_eq(None, bool_error)
+    assert_eq(False, bool_encoded["minify"])
+    for name, value in [
+        ("minify", "{\"kind\":\"minify_options\"}"),
+        ("minify", "true"),
+        ("code_splitting", "{\"kind\":\"code_splitting\"}"),
+        ("filenames", "{\"kind\":\"filenames\"}"),
+        ("minify", 1),
+    ]:
+        _, bad_error = encode_bundle_options("app", {name: value})
+        if bad_error == None or "`%s` must be" % name not in bad_error:
+            fail("expected error for {}={}, got {}".format(name, repr(value), repr(bad_error)))

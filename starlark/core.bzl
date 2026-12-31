@@ -390,13 +390,15 @@ def bundle_spec(
         target = "",
         define = {},
         plugins = [],
-        minify = False,
-        sourcemap = False,
+        output = {},
         single_file = False,
         strict_execution_order = False,
         static_files = {},
         associates = [],
-        allow_node_builtins = False):
+        allow_node_builtins = False,
+        url_assets = False,
+        lazy_barrel = False,
+        fail_on_warnings = False):
     """Describes a bundle, dev server, or test to the runner.
 
     Args:
@@ -409,13 +411,15 @@ def bundle_spec(
       target: Oldest supported runtime, such as `es2020`.
       define: Constants for all code that its library did not already define.
       plugins: Results of `plugin_use`.
-      minify: Whether to minify.
-      sourcemap: Whether to write source maps.
+      output: Result of `output_fields`.
       single_file: Whether dynamic imports are inlined.
       strict_execution_order: Whether import order is exact across chunks, for larger output.
       static_files: Output path to file path.
       associates: Ids of libraries whose private files the entries may import.
       allow_node_builtins: Whether browser code may import `node:` modules, for tests.
+      url_assets: Whether files in `new URL("…", import.meta.url)` are copied.
+      lazy_barrel: Whether to skip unused parts of modules that only export from others.
+      fail_on_warnings: Whether warnings are errors.
     """
     one_of(label, "platform", platform, PLATFORMS)
     one_of(label, "mode", mode, MODES)
@@ -436,14 +440,15 @@ def bundle_spec(
         "target": target,
         "define": define,
         "plugins": plugins,
-        "minify": minify,
-        "sourcemap": sourcemap,
         "single_file": single_file,
         "strict_execution_order": strict_execution_order,
         "static_files": static_files,
         "associates": associates,
         "allow_node_builtins": allow_node_builtins,
-    } | by_kind
+        "url_assets": url_assets,
+        "lazy_barrel": lazy_barrel,
+        "fail_on_warnings": fail_on_warnings,
+    } | output | by_kind
 
 def test_platform(owner, env, screenshot):
     """Validates a test's environment and returns the platform it links for."""

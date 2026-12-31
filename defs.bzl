@@ -3,7 +3,11 @@
 load(
     "//buck2:defs.bzl",
     _banner_plugin = "banner_plugin",
+    _chunk_group = "chunk_group",
+    _code_splitting = "code_splitting",
+    _filenames = "filenames",
     _html_plugin = "html_plugin",
+    _minify_options = "minify_options",
     _npm_lock_test = "npm_lock_test",
     _npm_packages = "npm_packages",
     _npm_tarball_files = "npm_tarball_files",
@@ -19,7 +23,11 @@ load(
 )
 
 banner_plugin = _banner_plugin
+chunk_group = _chunk_group
+code_splitting = _code_splitting
+filenames = _filenames
 html_plugin = _html_plugin
+minify_options = _minify_options
 npm_lock_test = _npm_lock_test
 npm_packages = _npm_packages
 npm_tarball_files = _npm_tarball_files

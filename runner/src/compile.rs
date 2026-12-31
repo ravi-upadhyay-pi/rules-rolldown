@@ -2,7 +2,8 @@
 //!
 //! The same code runs for `prebundle = True`, which writes the result to a directory, and for
 //! raw libraries, which keep it in memory during the link. Imports are never rewritten or
-//! followed, so both forms produce the same modules and upstream files are not needed.
+//! followed, so both forms produce the same modules and upstream files are not needed. In both,
+//! TypeScript that needs none of the library's own settings is left for Rolldown to compile.
 
 use crate::manifest::{Library, Loader, Mode, extension, is_declaration, read_json, write_file};
 use crate::plugin::{Collected, Module, Registry};
@@ -13,8 +14,9 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use fast_glob::glob_match;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression, ImportDeclaration,
-    ImportExpression, Program, TSExternalModuleDeclaration, TSImportType,
+    Argument, CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression,
+    ImportDeclaration, ImportExpression, NewExpression, Program, TSExternalModuleDeclaration,
+    TSImportType,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_codegen::{Codegen, CodegenOptions};
@@ -45,6 +47,8 @@ pub struct Compiled {
 pub struct CompiledModule {
     pub loader: Loader,
     pub content: Content,
+    /// Whether the code is TypeScript that Rolldown compiles; see [`is_plain_typescript`].
+    pub is_typescript: bool,
     /// Imports of code that was parsed; see [`CompiledModule::imports`].
     pub imports: Option<Imports>,
 }
@@ -56,16 +60,23 @@ pub struct Imports {
     pub declared: BTreeSet<String>,
     /// Specifiers left in the compiled code.
     pub runtime: BTreeSet<String>,
+    /// Files in `new URL("…", import.meta.url)`.
+    pub urls: BTreeSet<String>,
 }
 
 impl CompiledModule {
+    /// A module that nothing is known about besides its content.
+    pub fn new(loader: Loader, content: Content) -> CompiledModule {
+        CompiledModule { loader, content, is_typescript: false, imports: None }
+    }
+
     /// The imports of a code module called `path`, which is only parsed if compiling did not.
     pub fn imports(&self, path: &str) -> Result<Imports> {
         match (&self.imports, &self.content) {
             (Some(imports), _) => Ok(imports.clone()),
             (None, Content::Text(code, _)) => {
-                let runtime = parse_imports(path, code)?.specifiers;
-                Ok(Imports { declared: runtime.clone(), runtime })
+                let ImportCollector { specifiers, urls, .. } = parse_imports(path, code)?;
+                Ok(Imports { declared: specifiers.clone(), runtime: specifiers, urls })
             }
             (None, Content::File(_)) => Ok(Imports::default()),
         }
@@ -76,6 +87,22 @@ impl CompiledModule {
 pub enum Content {
     Text(String, Option<Box<SourceMap>>),
     File(PathBuf),
+}
+
+/// What a library is compiled for.
+#[derive(Clone, Copy, Debug)]
+pub enum Purpose {
+    /// Reading its imports.
+    Check,
+    Link {
+        sourcemap: bool,
+    },
+}
+
+impl Purpose {
+    fn has_sourcemap(self) -> bool {
+        matches!(self, Purpose::Link { sourcemap: true })
+    }
 }
 
 /// Shape of `index.json` inside a compiled directory.
@@ -90,6 +117,7 @@ struct Index {
 struct IndexedModule {
     file: String,
     loader: Loader,
+    is_typescript: bool,
 }
 
 /// Compiles `library`, or reads it back when the build already compiled it.
@@ -98,10 +126,11 @@ pub fn load_or_compile(
     library: &Library,
     mode: Mode,
     registry: &Registry,
+    purpose: Purpose,
 ) -> Result<Compiled> {
     match &library.compiled {
-        Some(directory) => read_compiled(&root.join(directory)),
-        None => compile_library(root, library, mode, registry),
+        Some(directory) => read_compiled(&root.join(directory), purpose),
+        None => compile_library(root, library, mode, registry, purpose),
     }
     .with_context(|| library.id.clone())
 }
@@ -111,6 +140,7 @@ pub fn compile_library(
     library: &Library,
     mode: Mode,
     registry: &Registry,
+    purpose: Purpose,
 ) -> Result<Compiled> {
     let plugins = library_plugins(registry, library, mode)?;
     check_plugins_match(library, &plugins)?;
@@ -119,15 +149,16 @@ pub fn compile_library(
         if is_declaration(path) {
             continue;
         }
-        let module = compile_file(library, mode, &plugins, path, &root.join(file), &mut compiled)
-            .with_context(|| path.clone())?;
+        let module =
+            compile_file(library, mode, purpose, &plugins, path, &root.join(file), &mut compiled)
+                .with_context(|| path.clone())?;
         compiled.modules.insert(path.clone(), module);
     }
-    compile_virtual_modules(library, mode, &plugins, &mut compiled)?;
+    compile_virtual_modules(library, mode, purpose, &plugins, &mut compiled)?;
     Ok(compiled)
 }
 
-/// Writes `a.mjs` for each `a.ts` plus an `index.json` describing the library.
+/// Writes each module to an opaque file plus an `index.json` describing the library.
 pub fn write_compiled(compiled: &Compiled, out: &Path) -> Result<()> {
     let mut index = Index {
         modules: BTreeMap::new(),
@@ -138,16 +169,8 @@ pub fn write_compiled(compiled: &Compiled, out: &Path) -> Result<()> {
             .map(|(plugin, collected)| (plugin.clone(), collected.0.clone()))
             .collect(),
     };
-    let mut files = BTreeSet::new();
-    for (path, module) in &compiled.modules {
-        let relative = path.replace(':', "_");
-        let file = match module.loader {
-            Loader::Code => {
-                Path::new(&relative).with_extension("mjs").to_string_lossy().into_owned()
-            }
-            _ => relative,
-        };
-        ensure!(files.insert(file.clone()), "two sources compile to {file}");
+    for (slot, (path, module)) in compiled.modules.iter().enumerate() {
+        let file = format!("modules/{slot}");
         match &module.content {
             Content::Text(code, map) => {
                 write_file(&out.join(&file), code)?;
@@ -157,13 +180,13 @@ pub fn write_compiled(compiled: &Compiled, out: &Path) -> Result<()> {
             }
             Content::File(source) => write_file(&out.join(&file), fs::read(source)?)?,
         }
-        let loader = module.loader;
-        index.modules.insert(path.clone(), IndexedModule { file, loader });
+        let (loader, is_typescript) = (module.loader, module.is_typescript);
+        index.modules.insert(path.clone(), IndexedModule { file, loader, is_typescript });
     }
     write_file(&out.join("index.json"), serde_json::to_string_pretty(&index)?)
 }
 
-fn read_compiled(directory: &Path) -> Result<Compiled> {
+fn read_compiled(directory: &Path, purpose: Purpose) -> Result<Compiled> {
     let index: Index = read_json(&directory.join("index.json"))?;
     let mut compiled = Compiled {
         virtual_imports: index.virtual_imports,
@@ -174,16 +197,18 @@ fn read_compiled(directory: &Path) -> Result<Compiled> {
             .collect(),
         ..Default::default()
     };
-    for (path, IndexedModule { file, loader }) in index.modules {
-        let file = directory.join(file);
+    for (path, IndexedModule { file: file_name, loader, is_typescript }) in index.modules {
+        let file = directory.join(&file_name);
         let content = if is_text(loader) {
-            let map = fs::read_to_string(format!("{}.map", file.display())).ok();
+            let map = purpose.has_sourcemap().then(|| format!("{}.map", file.display()));
+            let map = map.and_then(|map| fs::read_to_string(map).ok());
             let map = map.map(|json| parse_map(&json)).transpose()?;
             Content::Text(fs::read_to_string(&file)?, map)
         } else {
             Content::File(file)
         };
-        compiled.modules.insert(path, CompiledModule { loader, content, imports: None });
+        let module = CompiledModule { is_typescript, ..CompiledModule::new(loader, content) };
+        compiled.modules.insert(path, module);
     }
     Ok(compiled)
 }
@@ -215,7 +240,7 @@ fn check_plugins_match(library: &Library, plugins: &[AttachedPlugin]) -> Result<
     Ok(())
 }
 
-fn matches_any(patterns: &[String], path: &str) -> bool {
+pub fn matches_any(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|pattern| glob_match(pattern, path))
 }
 
@@ -231,6 +256,7 @@ fn matching_plugins<'a>(
 fn compile_file(
     library: &Library,
     mode: Mode,
+    purpose: Purpose,
     plugins: &[AttachedPlugin],
     path: &str,
     file: &Path,
@@ -240,22 +266,23 @@ fn compile_file(
     for AttachedPlugin { context, plugin, .. } in &matching {
         if let Some(code) = plugin.load(context, path)? {
             let module = Module { path: path.into(), code };
-            return compile_text(library, mode, &matching, module, Loader::Code, compiled);
+            return compile_text(library, mode, purpose, &matching, module, Loader::Code, compiled);
         }
     }
     let loader = library.loader(path);
     if !is_text(loader) {
         let content = Content::File(file.to_path_buf());
-        return Ok(CompiledModule { loader, content, imports: None });
+        return Ok(CompiledModule::new(loader, content));
     }
     let code = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let module = Module { path: path.into(), code };
-    compile_text(library, mode, &matching, module, loader, compiled)
+    compile_text(library, mode, purpose, &matching, module, loader, compiled)
 }
 
 fn compile_text(
     library: &Library,
     mode: Mode,
+    purpose: Purpose,
     plugins: &[&AttachedPlugin],
     mut module: Module,
     loader: Loader,
@@ -269,18 +296,28 @@ fn compile_text(
             collected.0.push((module.path.clone(), value));
         }
     }
-    match loader {
-        Loader::Code => compile_code(&library.tsconfig, &library.define, mode, module),
-        _ => {
-            Ok(CompiledModule { loader, content: Content::Text(module.code, None), imports: None })
-        }
+    if loader != Loader::Code {
+        return Ok(CompiledModule::new(loader, Content::Text(module.code, None)));
     }
+    let sourcemap = match purpose {
+        Purpose::Link { .. } if has_plain_typescript(library, &module.path) => {
+            let content = Content::Text(module.code, None);
+            return Ok(CompiledModule {
+                is_typescript: true,
+                ..CompiledModule::new(loader, content)
+            });
+        }
+        Purpose::Link { sourcemap } => sourcemap,
+        Purpose::Check => false,
+    };
+    compile_code(&library.tsconfig, &library.define, mode, module, sourcemap)
 }
 
 /// Compiles virtual modules claimed by plugins, including ones imported by other virtual modules.
 fn compile_virtual_modules(
     library: &Library,
     mode: Mode,
+    purpose: Purpose,
     plugins: &[AttachedPlugin],
     compiled: &mut Compiled,
 ) -> Result<()> {
@@ -323,8 +360,15 @@ fn compile_virtual_modules(
                     })
                     .collect();
                 let module = Module { path: name.clone(), code };
-                let module =
-                    compile_text(library, mode, &matching, module, Loader::Code, compiled)?;
+                let module = compile_text(
+                    library,
+                    mode,
+                    purpose,
+                    &matching,
+                    module,
+                    Loader::Code,
+                    compiled,
+                )?;
                 compiled.modules.insert(name.clone(), module);
                 pending.push(name.clone());
             }
@@ -348,21 +392,33 @@ fn claim<'a>(
     Ok(None)
 }
 
+/// Whether `path` can go to Rolldown as it is, which then inlines `enum`s across modules.
+///
+/// Compiling a file like this leaves nothing that depends on the library or the mode. JSX does.
+pub fn is_plain_typescript(path: &str) -> bool {
+    matches!(extension(path), "ts" | "mts")
+}
+
+/// Whether Rolldown would compile the library's file `path` in the same way as [`compile_code`].
+fn has_plain_typescript(library: &Library, path: &str) -> bool {
+    is_plain_typescript(path)
+        && library.plugins.is_empty()
+        && library.define.is_empty()
+        && library.tsconfig == EmitOptions::default()
+}
+
 /// Strips types and applies `tsconfig` and `define`. Without those, plain JavaScript is unchanged.
 pub fn compile_code(
     tsconfig: &EmitOptions,
     define: &BTreeMap<String, String>,
     mode: Mode,
     module: Module,
+    sourcemap: bool,
 ) -> Result<CompiledModule> {
     let loader = Loader::Code;
     let plain = matches!(extension(&module.path), "js" | "mjs" | "cjs");
     if plain && define.is_empty() && *tsconfig == EmitOptions::default() {
-        return Ok(CompiledModule {
-            loader,
-            content: Content::Text(module.code, None),
-            imports: None,
-        });
+        return Ok(CompiledModule::new(loader, Content::Text(module.code, None)));
     }
     let allocator = Allocator::default();
     let path = Path::new(&module.path);
@@ -386,15 +442,18 @@ pub fn compile_code(
         let scoping = SemanticBuilder::new().build(&program).semantic.into_scoping();
         let _ = ReplaceGlobalDefines::new(&allocator, config).build(scoping, &mut program);
     }
-    let options =
-        CodegenOptions { source_map_path: Some(path.to_path_buf()), ..Default::default() };
+    let options = CodegenOptions {
+        source_map_path: sourcemap.then(|| path.to_path_buf()),
+        ..Default::default()
+    };
     let output = Codegen::new().with_options(options).build(&program);
     let map = output.map.map(|map| Box::new(map.into_owned()));
-    let runtime = ImportCollector::collect(&program).specifiers;
+    let ImportCollector { specifiers: runtime, urls, .. } = ImportCollector::collect(&program);
     Ok(CompiledModule {
         loader,
         content: Content::Text(output.code, map),
-        imports: Some(Imports { declared, runtime }),
+        is_typescript: false,
+        imports: Some(Imports { declared, runtime, urls }),
     })
 }
 
@@ -469,6 +528,8 @@ pub struct ImportCollector {
     pub specifiers: BTreeSet<String>,
     /// Names, possibly with a `*`, in `declare module "…"`.
     pub ambient_modules: BTreeSet<String>,
+    /// Files in `new URL("…", import.meta.url)`.
+    pub urls: BTreeSet<String>,
 }
 
 impl ImportCollector {
@@ -506,6 +567,16 @@ impl<'a> Visit<'a> for ImportCollector {
         walk::walk_call_expression(self, call);
     }
 
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        if new.callee.is_specific_id("URL")
+            && let [Argument::StringLiteral(url), base] = new.arguments.as_slice()
+            && base.as_expression().is_some_and(is_import_meta_url)
+        {
+            self.urls.insert(url.value.to_string());
+        }
+        walk::walk_new_expression(self, new);
+    }
+
     fn visit_ts_import_type(&mut self, import: &TSImportType<'a>) {
         self.specifiers.insert(import.source.value.to_string());
         walk::walk_ts_import_type(self, import);
@@ -514,5 +585,82 @@ impl<'a> Visit<'a> for ImportCollector {
     fn visit_ts_external_module_declaration(&mut self, module: &TSExternalModuleDeclaration<'a>) {
         self.ambient_modules.insert(module.id.value.to_string());
         walk::walk_ts_external_module_declaration(self, module);
+    }
+}
+
+fn is_import_meta_url(expression: &Expression) -> bool {
+    let Expression::StaticMemberExpression(member) = expression else {
+        return false;
+    };
+    member.property.name == "url" && matches!(member.object, Expression::ImportMeta(_))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn write_and_read_compiled_use_opaque_paths_and_preserve_metadata() {
+        // Arrange: compiled modules with a NUL traversal id, colliding ts/tsx stems, and index.json.
+        let temp = tempdir().unwrap();
+        let out = temp.path().join("compiled");
+        let map =
+            parse_map(r#"{"version":3,"sources":["a.ts"],"names":[],"mappings":""}"#).unwrap();
+        let mut compiled = Compiled::default();
+        compiled.modules.insert(
+            "\0virtual:../../escape".into(),
+            CompiledModule::new(
+                Loader::Code,
+                Content::Text("export const v = 1;".into(), None),
+            ),
+        );
+        compiled.modules.insert(
+            "a.ts".into(),
+            CompiledModule {
+                is_typescript: true,
+                ..CompiledModule::new(
+                    Loader::Code,
+                    Content::Text("export const a: number = 1;".into(), Some(map)),
+                )
+            },
+        );
+        compiled.modules.insert(
+            "a.tsx".into(),
+            CompiledModule::new(
+                Loader::Code,
+                Content::Text("export const b = 2;".into(), None),
+            ),
+        );
+        compiled.modules.insert(
+            "index.json".into(),
+            CompiledModule::new(
+                Loader::Json,
+                Content::Text(r#"{"ok":true}"#.into(), None),
+            ),
+        );
+
+        // Act: write the prebundle directory and read it back with source maps enabled.
+        write_compiled(&compiled, &out).unwrap();
+        let loaded = read_compiled(&out, Purpose::Link { sourcemap: true }).unwrap();
+
+        // Assert: only opaque indexed files and index.json exist, and metadata round-trips.
+        assert!(!temp.path().join("escape").exists());
+        assert!(out.join("index.json").is_file());
+        assert!(out.join("modules/0").is_file());
+        assert!(out.join("modules/1").is_file());
+        assert!(out.join("modules/1.map").is_file());
+        assert!(out.join("modules/2").is_file());
+        assert!(out.join("modules/3").is_file());
+        assert_eq!(loaded.modules.len(), 4);
+        assert!(!loaded.modules["\0virtual:../../escape"].is_typescript);
+        assert!(loaded.modules["a.ts"].is_typescript);
+        assert!(!loaded.modules["a.tsx"].is_typescript);
+        assert_eq!(loaded.modules["index.json"].loader, Loader::Json);
+        assert!(matches!(&loaded.modules["a.ts"].content, Content::Text(_, Some(_))));
+        assert!(matches!(
+            &loaded.modules["index.json"].content,
+            Content::Text(code, None) if code == r#"{"ok":true}"#
+        ));
     }
 }

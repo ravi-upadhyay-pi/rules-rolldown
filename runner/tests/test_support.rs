@@ -3,7 +3,7 @@
 use rolldown_common::Output;
 use rquickjs::{CatchResultExt, Context, Function, Module, Runtime};
 use rules_rolldown::check::check;
-use rules_rolldown::compile::{compile_library, write_compiled};
+use rules_rolldown::compile::{Purpose, compile_library, write_compiled};
 use rules_rolldown::link::link;
 use rules_rolldown::manifest::{Library, Mode};
 use rules_rolldown::plugin::Registry;
@@ -87,8 +87,9 @@ impl Project {
             library.as_object_mut().unwrap().remove("keep_deps");
             if matches!(form, Form::Prebundled) {
                 let out = format!("out/{index}");
+                let purpose = Purpose::Link { sourcemap: true };
                 let spec: Library = serde_json::from_value(library.clone())?;
-                let compiled = compile_library(self.root(), &spec, mode, &self.registry)?;
+                let compiled = compile_library(self.root(), &spec, mode, &self.registry, purpose)?;
                 write_compiled(&compiled, &self.root().join(&out))?;
                 library["compiled"] = json!(out);
             }

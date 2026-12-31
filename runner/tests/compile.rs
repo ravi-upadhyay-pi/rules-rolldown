@@ -14,7 +14,7 @@ const PREACT: &str =
 
 fn compile(tsconfig: EmitOptions, code: &str) -> Result<String> {
     let module = Module { path: "app/main.tsx".into(), code: code.into() };
-    match compile_code(&tsconfig, &BTreeMap::new(), Mode::Production, module)?.content {
+    match compile_code(&tsconfig, &BTreeMap::new(), Mode::Production, module, false)?.content {
         Content::Text(code, _) => Ok(code),
         Content::File(file) => panic!("compiled code is in {}", file.display()),
     }

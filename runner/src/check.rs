@@ -1,6 +1,6 @@
 //! Checks a library's imports against its declared dependencies without reading their files.
 
-use crate::compile::{Content, Imports as CompileImports, compile_library, parse_imports};
+use crate::compile::{Content, Imports as CompileImports, Purpose, compile_library, parse_imports};
 use crate::css;
 use crate::link::is_runtime_helper;
 use crate::manifest::{
@@ -20,7 +20,7 @@ use std::path::Path;
 pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
     let CheckSpec { library, mut libraries, packages } = spec;
     let id = library.id.clone();
-    let (imports, ambient_modules) =
+    let Collected { imports, ambient_modules, files } =
         collect_imports(root, &library, registry).with_context(|| id.clone())?;
     libraries.insert(0, library);
     let graph = Graph::new(libraries, packages, &[])?;
@@ -60,6 +60,12 @@ pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
             }
             Ok(None) => {}
             Err(error) => problems.push(format!("{path}: {error:#}")),
+        }
+    }
+    for (path, url) in &files {
+        let url = if is_relative(url) { url } else { &format!("./{url}") };
+        if let Ok(Some(target)) = graph.resolve(0, path, url) {
+            used.insert(graph.target_id(&target).to_string());
         }
     }
     let kept = library.keep_deps.iter().collect::<HashSet<_>>();
@@ -109,19 +115,24 @@ struct Import {
     is_css: bool,
 }
 
+/// Path of the importing module and specifier.
 type Imports = BTreeMap<(String, String), Import>;
+
+struct Collected {
+    imports: Imports,
+    ambient_modules: BTreeSet<String>,
+    /// Module and file in each `new URL("…", import.meta.url)`.
+    files: BTreeSet<(String, String)>,
+}
 
 /// Collects imports from both compiled modes, and those that only name types from the code that
 /// plugins produced, together with the library's ambient modules.
 ///
 /// The original sources are not parsed, as plugins may load files in a syntax of their own.
-fn collect_imports(
-    root: &Path,
-    library: &Library,
-    registry: &Registry,
-) -> Result<(Imports, BTreeSet<String>)> {
+fn collect_imports(root: &Path, library: &Library, registry: &Registry) -> Result<Collected> {
     let mut found = Imports::new();
     let mut ambient_modules = BTreeSet::new();
+    let mut files = BTreeSet::new();
     let is_bundle_import = |specifier: &String| matches_virtual(&library.bundle_imports, specifier);
     let is_provided_type = |specifier: &String| {
         is_bundle_import(specifier) || library.plugins.iter().any(|used| used.claims(specifier))
@@ -138,10 +149,11 @@ fn collect_imports(
         }
     }
     for mode in Mode::ALL {
-        let compiled = compile_library(root, library, mode, registry)?;
+        let compiled = compile_library(root, library, mode, registry, Purpose::Check)?;
         for (path, module) in &compiled.modules {
             let is_css = module.loader == Loader::Css;
-            let CompileImports { declared, runtime } = match (module.loader, &module.content) {
+            let CompileImports { declared, runtime, urls } = match (module.loader, &module.content)
+            {
                 (Loader::Code, _) => module.imports(path).with_context(|| path.clone())?,
                 (Loader::Css, Content::Text(code, _)) => {
                     let runtime = css::imports(code).with_context(|| path.clone())?;
@@ -157,6 +169,8 @@ fn collect_imports(
                     found.insert((path.clone(), specifier), Import { is_runtime: true, is_css });
                 }
             }
+            // Files that are not found may be static files of the bundle.
+            files.extend(urls.into_iter().map(|url| (path.clone(), url)));
             for specifier in declared {
                 if !is_provided_type(&specifier) {
                     found.entry((path.clone(), specifier)).or_default();
@@ -164,5 +178,5 @@ fn collect_imports(
             }
         }
     }
-    Ok((found, ambient_modules))
+    Ok(Collected { imports: found, ambient_modules, files })
 }

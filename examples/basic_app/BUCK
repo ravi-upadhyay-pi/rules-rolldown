@@ -79,7 +79,6 @@ banner_plugin(
 rolldown_bundle(
     name = "app",
     entry = ":main",
-    minify = True,
     plugins = [
         ":html",
         ":license",

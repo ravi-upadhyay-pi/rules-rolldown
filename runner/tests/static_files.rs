@@ -221,3 +221,43 @@ fn write_copies_static_directories() {
     let read = |path: &str| fs::read_to_string(out.join(path)).unwrap();
     assert_eq!([read("robots.txt"), read("img/a.txt"), read("sounds/b/c.txt")], ["all", "a", "c"]);
 }
+
+#[test]
+fn write_rejects_noncanonical_static_output_paths() {
+    // Arrange: a project whose static_files map tests each invalid output path form.
+    let invalid = [
+        "",
+        ".",
+        "./",
+        "./foo.txt",
+        "foo/",
+        "a//b.txt",
+        "a/./b.txt",
+        "a/../b.txt",
+        "../escape.txt",
+        "/abs.txt",
+        "a\\b.txt",
+    ];
+    let project = Project::new().library("//app", &[("app/main.ts", "log('main');")], json!({}));
+    project.write(&[("app/file.txt", "data")]);
+    let outputs = project.link(Form::Raw, Mode::Production).unwrap();
+    let out = project.root().join("dist");
+
+    // Act: attempt to write each noncanonical output path.
+    let errors: Vec<_> = invalid
+        .into_iter()
+        .map(|path| {
+            let mut bundle = manifest(&project);
+            bundle.static_files = [(path.to_string(), "app/file.txt".into())].into();
+            (path, write(project.root(), &bundle, &outputs, &out))
+        })
+        .collect();
+
+    // Assert: every invalid path is rejected before anything is written.
+    for (path, result) in errors {
+        let error = result.expect_err(&format!("expected `{path}` to fail")).to_string();
+        assert!(error.contains("normalized relative path"), "`{path}`: {error}");
+    }
+    assert!(!out.join("file.txt").exists());
+    assert!(!project.root().join("escape.txt").exists());
+}

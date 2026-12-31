@@ -1,7 +1,7 @@
 //! `prebundle = False`, `prebundle = True`, and dev builds must behave the same.
 
 use rules_rolldown::manifest::Mode;
-use serde_json::json;
+use serde_json::{Value, json};
 use test_support::{FORMS, Form, Project, output};
 
 #[test]
@@ -133,7 +133,12 @@ fn compile_keeps_use_client_directive() {
     let raw = output(&project.link(Form::Raw, Mode::Production).unwrap(), "app.mjs");
 
     // Assert: the directive leads the compiled file and both bundles.
-    let compiled = std::fs::read_to_string(project.root().join("out/0/app/main.mjs")).unwrap();
+    let compiled_dir = project.root().join("out/0");
+    let index: Value =
+        serde_json::from_str(&std::fs::read_to_string(compiled_dir.join("index.json")).unwrap())
+            .unwrap();
+    let file = index["modules"]["app/main.tsx"]["file"].as_str().unwrap();
+    let compiled = std::fs::read_to_string(compiled_dir.join(file)).unwrap();
     assert!(
         compiled.starts_with("\"use client\"") || compiled.starts_with("'use client'"),
         "{compiled}"
@@ -309,6 +314,7 @@ fn compile_does_not_read_dependencies() {
         &library,
         Mode::Production,
         &project.registry,
+        rules_rolldown::compile::Purpose::Link { sourcemap: true },
     );
 
     // Assert: it succeeds, so upstream edits cannot invalidate it.

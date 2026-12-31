@@ -1,45 +1,58 @@
 load("//buck2:rust_deps.bzl", "rust_deps")
 
+_SRCS = glob(["src/*.rs"])
+
+_DEPS = [
+    "//graph:graph",
+    "//plugin_api:plugin_api",
+] + rust_deps(
+    "anyhow",
+    "arcstr",
+    "base64",
+    "clap",
+    "fast-glob",
+    "lightningcss",
+    "nodejs-built-in-modules",
+    "oxc_allocator",
+    "oxc_ast",
+    "oxc_ast_visit",
+    "oxc_codegen",
+    "oxc_diagnostics",
+    "oxc_parser",
+    "oxc_resolver",
+    "oxc_semantic",
+    "oxc_span",
+    "oxc_transformer",
+    "oxc_transformer_plugins",
+    "rayon",
+    "rolldown",
+    "rolldown_common",
+    "rolldown_error",
+    "rolldown_plugin",
+    "rolldown_sourcemap",
+    "serde",
+    "serde_json",
+    "tempfile",
+    "tokio",
+)
+
 rust_library(
     name = "runner",
-    srcs = glob(["src/*.rs"]),
+    srcs = _SRCS,
     crate = "rules_rolldown",
     crate_root = "src/lib.rs",
     edition = "2024",
     visibility = ["PUBLIC"],
-    deps = [
-        "//graph:graph",
-        "//plugin_api:plugin_api",
-    ] + rust_deps(
-        "anyhow",
-        "arcstr",
-        "base64",
-        "clap",
-        "fast-glob",
-        "lightningcss",
-        "nodejs-built-in-modules",
-        "oxc_allocator",
-        "oxc_ast",
-        "oxc_ast_visit",
-        "oxc_codegen",
-        "oxc_diagnostics",
-        "oxc_parser",
-        "oxc_resolver",
-        "oxc_semantic",
-        "oxc_span",
-        "oxc_transformer",
-        "oxc_transformer_plugins",
-        "rayon",
-        "rolldown",
-        "rolldown_common",
-        "rolldown_error",
-        "rolldown_plugin",
-        "rolldown_sourcemap",
-        "serde",
-        "serde_json",
-        "tempfile",
-        "tokio",
-    ),
+    deps = _DEPS,
+)
+
+rust_test(
+    name = "unit_test",
+    srcs = _SRCS,
+    crate = "rules_rolldown",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = _DEPS,
 )
 
 # Builds small projects on disk, for the tests of this package and `//npm`.
@@ -67,12 +80,13 @@ rust_library(
         deps = [
             ":runner",
             ":test_support",
-        ] + rust_deps("anyhow", "serde", "serde_json"),
+        ] + rust_deps("anyhow", "rolldown_common", "serde", "serde_json"),
     )
     for name in [
         "check",
         "compile",
         "npm",
+        "output",
         "parity",
         "plugins",
         "static_files",

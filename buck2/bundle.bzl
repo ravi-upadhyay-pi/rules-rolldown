@@ -12,6 +12,54 @@ load("//buck2:plugin.bzl", "PLUGIN_ATTRS", "has_custom_plugins", "plugin_infos",
 load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path", "unique_artifact_map")
 load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
 load("//starlark:core.bzl", "bundle_spec", "emit_options", "library_spec", "plugins_error", "prebundled_spec", "test_platform")
+load("//starlark:output.bzl", "entry_outputs", "output_error", "output_fields", "static_files_error")
+
+_BUNDLE_OPTIONS = ["url_assets", "lazy_barrel", "fail_on_warnings", "single_file", "strict_execution_order"]
+
+_TYPED_OPTIONS = {
+    "minify": "minify_options",
+    "code_splitting": "code_splitting",
+    "filenames": "filenames",
+}
+
+def encode_bundle_options(owner, kwargs):
+    """Replaces typed option structs with JSON, rejecting raw strings and wrong types."""
+    encoded = dict(kwargs)
+    for name, kind in _TYPED_OPTIONS.items():
+        if name not in kwargs or kwargs[name] == None:
+            continue
+        value = kwargs[name]
+        if name == "minify" and type(value) == "bool":
+            continue
+        if type(value) != "struct":
+            expected = "a bool or `%s(...)`" % kind if name == "minify" else "`%s(...)`" % kind
+            return None, "%s: `%s` must be %s, got %s" % (owner, name, expected, type(value))
+        encoded[name] = json.encode(value)
+    return encoded, None
+
+def _decode_options(value):
+    return json.decode(value) if type(value) == "string" else value
+
+def _output_options(ctx):
+    """The bundle's output options as plain values, after checking that they fit together."""
+    options = {
+        "code_splitting": _decode_options(ctx.attrs.code_splitting),
+        "entries": ctx.attrs.entries.keys(),
+        "entry_exports": ctx.attrs.entry_exports,
+        "filenames": _decode_options(ctx.attrs.filenames),
+        "format": ctx.attrs.format,
+        "keep_names": ctx.attrs.keep_names,
+        "minify": _decode_options(ctx.attrs.minify),
+        "mode": ctx.attrs.mode,
+        "platform": ctx.attrs.platform,
+        "single_file": ctx.attrs.single_file,
+        "sourcemap": ctx.attrs.sourcemap,
+        "static_files": ctx.attrs.static_files,
+    }
+    error = output_error(**options)
+    if error:
+        fail("%s: %s" % (label_id(ctx.label), error))
+    return options
 
 def _link(ctx, infos, mode, raw, plugins):
     """Specs of every library in a link, using compiled ones unless `raw`, and the runner for it.
@@ -49,6 +97,7 @@ def _run_bundle(ctx, runner, spec, allow_cache_upload = None):
 def _bundle(ctx, raw):
     """The spec of a bundle, and the runner that links it."""
     infos = {name: dep[RolldownInfo] for name, dep in ctx.attrs.entries.items()}
+    options = _output_options(ctx)
     plugins = plugin_infos(ctx)
     link = _link(ctx, infos.values(), ctx.attrs.mode, raw, plugins)
     spec = bundle_spec(
@@ -61,17 +110,21 @@ def _bundle(ctx, raw):
         target = ctx.attrs.target,
         define = ctx.attrs.define,
         plugins = plugin_uses(ctx, "bundle", plugins),
-        minify = ctx.attrs.minify,
-        sourcemap = ctx.attrs.sourcemap,
-        single_file = ctx.attrs.single_file,
-        strict_execution_order = ctx.attrs.strict_execution_order,
+        output = output_fields(**options),
         static_files = ctx.attrs.static_files,
+        **{name: getattr(ctx.attrs, name) for name in _BUNDLE_OPTIONS}
     )
-    return struct(runner = link.runner, spec = spec)
+    has_page = any([plugin.builtin and plugin.plugin_name == "html" for plugin in plugins])
+    outputs = entry_outputs(options["format"], options["entries"], options["filenames"], options["sourcemap"], has_page)
+    return struct(runner = link.runner, spec = spec, outputs = outputs)
 
 def _rolldown_bundle_impl(ctx):
     bundle = _bundle(ctx, ctx.attrs.force_raw)
-    return [DefaultInfo(default_output = _run_bundle(ctx, bundle.runner, bundle.spec))]
+    out = _run_bundle(ctx, bundle.runner, bundle.spec)
+    return [DefaultInfo(
+        default_output = out,
+        sub_targets = {path: [DefaultInfo(default_output = out.project(path))] for path in bundle.outputs},
+    )]
 
 def _rolldown_dev_impl(ctx):
     bundle = _bundle(ctx, raw = True)
@@ -95,8 +148,15 @@ _ATTRS = PLUGIN_ATTRS | {
     "format": attrs.string(default = "esm"),
     "target": attrs.string(default = ""),
     "define": attrs.dict(attrs.string(), attrs.string(), default = {}),
-    "minify": attrs.bool(default = False),
-    "sourcemap": attrs.bool(default = False),
+    "minify": attrs.option(attrs.one_of(attrs.bool(), attrs.string()), default = None),
+    "sourcemap": attrs.one_of(attrs.bool(), attrs.string(), default = False),
+    "code_splitting": attrs.option(attrs.string(), default = None),
+    "filenames": attrs.option(attrs.string(), default = None),
+    "keep_names": attrs.option(attrs.bool(), default = None),
+    "entry_exports": attrs.option(attrs.bool(), default = None),
+    "url_assets": attrs.bool(default = False),
+    "lazy_barrel": attrs.bool(default = False),
+    "fail_on_warnings": attrs.bool(default = False),
     "single_file": attrs.bool(default = False),
     "strict_execution_order": attrs.bool(default = False),
     "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
@@ -131,6 +191,8 @@ def _entries(name, entry, entries):
 def rolldown_bundle(name, entry = None, entries = {}, force_raw = False, **kwargs):
     """Links libraries into a directory.
 
+    Files with known paths are also targets, such as `:app[app.mjs]`.
+
     Args:
       name: Target name, and the output name of `entry`.
       entry: `rolldown_lib` whose `.` export starts the bundle.
@@ -140,9 +202,19 @@ def rolldown_bundle(name, entry = None, entries = {}, force_raw = False, **kwarg
         `rolldown_runner` to use instead of the toolchain's; it also needs the plugins of libraries
         without `prebundle`), `platform` (`browser`, `node`, or `neutral`), `mode` (`production` or
         `development`), `format` (`esm`, `cjs`, `iife`), `target` (such as `es2020`), `define`,
-        `minify`, `sourcemap`, `single_file`, `strict_execution_order`, `static_files` (output path
-        to file or directory), and common attributes.
+        `minify` (a bool, or `minify_options(...)`; by default only in production, where `False`
+        still removes unreachable code), `sourcemap` (a bool, `file` like `True`, `inline`, or
+        `hidden` for maps that the code does not link to), `single_file` (inline dynamic imports), `code_splitting`
+        (`code_splitting(...)`), `filenames` (`filenames(...)`), `keep_names` (whether functions
+        and classes keep their `name`; by default on Node), `entry_exports` (whether entries keep
+        exports that the bundle does not use; by default except in browsers), `url_assets` (copy
+        files in `new URL("…", import.meta.url)`), `lazy_barrel` (skip unused parts of modules that
+        only export from others), `fail_on_warnings`, `strict_execution_order`, `static_files`
+        (output path to file or directory), and common attributes.
     """
+    kwargs, error = encode_bundle_options(name, kwargs)
+    if error:
+        fail(error)
     _rolldown_bundle(
         name = name,
         entries = _entries(name, entry, entries),
@@ -159,6 +231,9 @@ def rolldown_dev(name, entry = None, entries = {}, **kwargs):
       entries: Output name to `rolldown_lib`, for several entries.
       **kwargs: `port`, and the attributes of `rolldown_bundle` except `force_raw`.
     """
+    kwargs, error = encode_bundle_options(name, kwargs)
+    if error:
+        fail(error)
     _rolldown_dev(
         name = name,
         entries = _entries(name, entry, entries),
@@ -169,7 +244,7 @@ def _rolldown_test_impl(ctx):
     id = label_id(ctx.label)
     platform = test_platform(id, ctx.attrs.env, ctx.attrs.screenshot)
     plugins = plugin_infos(ctx)
-    error = plugins_error(None, plugins)
+    error = plugins_error(None, plugins) or static_files_error(ctx.attrs.static_files)
     if error:
         fail("%s: %s" % (id, error))
     library_plugins = plugin_infos(ctx, scopes = ["lib", "both"])
@@ -218,7 +293,16 @@ def _rolldown_test_impl(ctx):
             platform = platform,
             mode = ctx.attrs.mode,
             plugins = plugin_uses(ctx, "bundle", bundle_plugins),
-            sourcemap = True,
+            output = output_fields(
+                mode = ctx.attrs.mode,
+                platform = platform,
+                minify = False,
+                sourcemap = True,
+                code_splitting = None,
+                filenames = None,
+                keep_names = None,
+                entry_exports = None,
+            ),
             static_files = ctx.attrs.static_files,
             associates = associates,
             allow_node_builtins = ctx.attrs.env != "browser",
