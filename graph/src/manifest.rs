@@ -1,5 +1,6 @@
 //! JSON contracts written by the build rules and read by the runner and type checker.
 
+use crate::tsconfig::{CheckOptions, EmitOptions};
 use anyhow::{Context, Error, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,7 @@ pub struct Library {
     /// Import name to id of packages that only provide types, such as `@types/react`.
     pub types: BTreeMap<String, String>,
     pub define: BTreeMap<String, String>,
-    pub tsconfig: TsConfig,
+    pub tsconfig: EmitOptions,
     /// File extension to loader name, overriding [`Loader::for_path`].
     pub module_types: BTreeMap<String, Loader>,
     /// Logical paths that run on import. `None` lets Rolldown analyze each module.
@@ -62,15 +63,6 @@ pub struct NpmPackage {
     /// Public subpath to file in `directory`, taking precedence over `package.json`.
     #[serde(default)]
     pub exports: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct TsConfig {
-    pub jsx_import_source: Option<String>,
-    pub jsx_factory: Option<String>,
-    pub jsx_fragment_factory: Option<String>,
-    pub experimental_decorators: bool,
 }
 
 /// A plugin attached to a library or bundle.
@@ -138,8 +130,9 @@ pub struct TypecheckSpec {
     pub library: String,
     pub libraries: Vec<Library>,
     pub packages: Vec<NpmPackage>,
-    /// `compilerOptions` added to the defaults.
-    pub options: Map<String, Value>,
+    /// Libraries whose private files the checked library may import, for tests.
+    pub associates: Vec<String>,
+    pub options: CheckOptions,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -148,6 +141,8 @@ pub enum Platform {
     #[default]
     Browser,
     Node,
+    /// Any JavaScript runtime, without the globals and modules of browsers or Node.
+    Neutral,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]

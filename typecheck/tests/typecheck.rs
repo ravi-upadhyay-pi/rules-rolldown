@@ -1,11 +1,12 @@
 //! Type checks with the real compiler.
 
 use anyhow::Result;
-use library_graph::manifest::{Library, NpmPackage, TypecheckSpec, write_file};
+use library_graph::manifest::{Library, Loader, NpmPackage, Platform, TypecheckSpec, write_file};
+use library_graph::tsconfig::{CheckOptions, EmitOptions, Jsx};
 use rolldown_typecheck::typecheck;
-use serde_json::Map;
 use std::collections::BTreeMap;
 use std::env;
+use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 
@@ -23,7 +24,8 @@ impl Project {
                 library: "//app".into(),
                 libraries: Vec::new(),
                 packages: Vec::new(),
-                options: Map::new(),
+                associates: Vec::new(),
+                options: CheckOptions { lib: vec!["esnext".into()], ..Default::default() },
             },
         }
     }
@@ -103,6 +105,11 @@ fn relative_path(base: &Path, target: &Path) -> PathBuf {
         path.push(component);
     }
     path
+}
+
+/// A project with only the `//app` library.
+fn app_project(files: &[(&str, &str)]) -> Project {
+    Project::new().library(files, app(&[]))
 }
 
 const BUTTON: &str = "export type Props = { label: string };\nexport const button = (props: Props): number => props.label.length;";
@@ -224,7 +231,7 @@ fn typecheck_reads_types_packages_and_their_dependencies() {
 
 #[test]
 fn typecheck_knows_what_assets_export() {
-    // Arrange: a module importing a stylesheet, an image, and JSON.
+    // Arrange: a module importing stylesheets, an image, and JSON.
     let code = "import './a.css';\nimport classes from './b.module.css';\nimport logo from './logo.svg';\nimport data from './data.json';\nexport const all: [string, string, number] = [classes.box, logo, data.size];";
     let files = [
         ("app/main.ts", code),
@@ -233,7 +240,7 @@ fn typecheck_knows_what_assets_export() {
         ("app/logo.svg", ""),
         ("app/data.json", "{\"size\": 1}"),
     ];
-    let project = Project::new().library(&files, app(&[]));
+    let project = app_project(&files);
 
     // Act: check it.
     let result = project.check();
@@ -243,20 +250,301 @@ fn typecheck_knows_what_assets_export() {
 }
 
 #[test]
-fn typecheck_options_add_to_defaults() {
-    // Arrange: code that only a stricter option rejects, with and without the option.
+fn typecheck_css_module_exports_class_map() {
+    // Arrange: a class name used as a number.
+    let code = "import classes from './box.module.css';\nexport const box: number = classes.box;";
+    let project = app_project(&[("app/main.ts", code), ("app/box.module.css", "")]);
+
+    // Act: check it.
+    let error = project.check_error();
+
+    // Assert: class names are text.
+    assert!(error.contains("Type 'string' is not assignable to type 'number'"), "{error}");
+}
+
+#[test]
+fn typecheck_default_import_of_plain_css_fails() {
+    // Arrange: class names imported from a stylesheet that is not a CSS module.
+    let code = "import styles from './plain.css';\nexport const box = styles;";
+    let project = app_project(&[("app/main.ts", code), ("app/plain.css", "")]);
+
+    // Act: check it.
+    let error = project.check_error();
+
+    // Assert: it has no default export.
+    assert!(error.contains("TS1192"), "{error}");
+}
+
+#[test]
+fn typecheck_missing_css_fails_unless_unchecked() {
+    // Arrange: an import of a stylesheet that is not in `srcs`, next to one that is.
+    let files =
+        [("app/main.ts", "import './plain.css';\nimport './missing.css';"), ("app/plain.css", "")];
+    let checked = app_project(&files);
+    let mut unchecked = app_project(&files);
+    unchecked.spec.options.no_unchecked_side_effect_imports = Some(false);
+
+    // Act: check with and without the option.
+    let error = checked.check_error();
+    let result = unchecked.check();
+
+    // Assert: only the missing file is reported, and only by default.
+    assert!(error.contains("'./missing.css'") && !error.contains("'./plain.css'"), "{error}");
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_assets_of_dependencies_follow_exports() {
+    // Arrange: a library exporting one of its images, and a package with a stylesheet.
+    let ui = Library {
+        id: "//ui".into(),
+        name: "@app/ui".into(),
+        exports: Some(strings(&[("./logo.svg", "ui/logo.svg")])),
+        ..Default::default()
+    };
+    let code = "import 'pkg/style.css';\nimport logo from '@app/ui/logo.svg';\nimport same from '../ui/logo.svg';\nexport const logos: string[] = [logo, same];";
+    let project = |code: &str| {
+        Project::new()
+            .library(&[("ui/logo.svg", ""), ("ui/private.svg", "")], ui.clone())
+            .library(&[("app/main.ts", code)], app(&[("@app/ui", "//ui"), ("pkg", "pkg@1.0.0")]))
+            .package("pkg@1.0.0", &[("package.json", "{}"), ("style.css", "")], &[])
+    };
+
+    // Act: import what is exported, and then a private image.
+    let result = project(code).check();
+    let error = project("import '../ui/private.svg';").check_error();
+
+    // Assert: only the private one fails.
+    assert!(result.is_ok(), "{result:?}");
+    assert!(error.contains("'../ui/private.svg'"), "{error}");
+}
+
+#[test]
+fn typecheck_associate_private_file_passes() {
+    // Arrange: a test importing a private file of the library it tests.
+    let mut project = button_project(
+        "import { hidden } from '../ui/private';\nexport const copy: number = hidden;",
+    );
+    project.spec.associates = vec!["//ui".into()];
+
+    // Act: check it.
+    let result = project.check();
+
+    // Assert: the file resolves.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_without_typescript_passes() {
+    // Arrange: a library with only a stylesheet.
+    let project = app_project(&[("app/main.css", "")]);
+
+    // Act: check it.
+    let result = project.check();
+
+    // Assert: there is nothing to report.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// Checks `code` with default options, and then with `configure` applied.
+fn check_with(code: &str, configure: impl FnOnce(&mut CheckOptions)) -> [Result<()>; 2] {
+    let default = app_project(&[("app/main.ts", code)]);
+    let mut configured = app_project(&[("app/main.ts", code)]);
+    configure(&mut configured.spec.options);
+    [default.check(), configured.check()]
+}
+
+#[test]
+fn typecheck_dom_globals_need_dom_lib() {
+    // Arrange: code using globals of browsers.
+    let code = "export const title = [window.name, document.title];";
+
+    // Act: check it with the default libraries of the tests, and with those of browsers.
+    let [without, with] = check_with(code, |options| {
+        options.lib = ["esnext", "dom", "dom.iterable"].map(String::from).to_vec();
+    });
+
+    // Assert: the globals exist only with `dom`.
+    let error = without.unwrap_err().to_string();
+    assert!(error.contains("'window'") && error.contains("'document'"), "{error}");
+    assert!(with.is_ok(), "{with:?}");
+}
+
+#[test]
+fn typecheck_no_unchecked_indexed_access_fails() {
+    // Arrange: an element used as if it always existed.
     let code = "export const first = (list: string[]): string => list[0];";
-    let default = button_project(code);
-    let mut strict = button_project(code);
-    strict.spec.options.insert("noUncheckedIndexedAccess".into(), true.into());
+
+    // Act: check it with and without the option.
+    let [without, with] = check_with(code, |options| options.no_unchecked_indexed_access = true);
+
+    // Assert: only the option rejects it.
+    assert!(without.is_ok(), "{without:?}");
+    assert!(with.unwrap_err().to_string().contains("TS2322"));
+}
+
+#[test]
+fn typecheck_exact_optional_property_types_fails() {
+    // Arrange: `undefined` stored in an optional property.
+    let code = "export const props: { label?: string } = { label: undefined };";
+
+    // Act: check it with and without the option.
+    let [without, with] = check_with(code, |options| options.exact_optional_property_types = true);
+
+    // Assert: only the option rejects it.
+    assert!(without.is_ok(), "{without:?}");
+    assert!(with.unwrap_err().to_string().contains("TS2375"));
+}
+
+#[test]
+fn typecheck_erasable_syntax_only_fails() {
+    // Arrange: an enum, which is more than a type.
+    let code = "export enum Color { Red }";
+
+    // Act: check it with and without the option.
+    let [without, with] = check_with(code, |options| options.erasable_syntax_only = true);
+
+    // Assert: only the option rejects it.
+    assert!(without.is_ok(), "{without:?}");
+    assert!(with.unwrap_err().to_string().contains("TS1294"));
+}
+
+#[test]
+fn typecheck_isolated_declarations_fails() {
+    // Arrange: an export whose type is inferred.
+    let code = "const count = (): number => 1;\nexport const total = count();";
+
+    // Act: check it with and without the option.
+    let [without, with] = check_with(code, |options| options.isolated_declarations = true);
+
+    // Assert: only the option rejects it.
+    assert!(without.is_ok(), "{without:?}");
+    assert!(with.unwrap_err().to_string().contains("TS9010"));
+}
+
+/// Checks `code` as the only module of a library compiled with `tsconfig`.
+fn check_emit(code: &str, tsconfig: EmitOptions) -> Result<()> {
+    Project::new().library(&[("app/main.ts", code)], Library { tsconfig, ..app(&[]) }).check()
+}
+
+#[test]
+fn typecheck_verbatim_module_syntax_fails() {
+    // Arrange: a type imported without `type`.
+    let mut project =
+        button_project("import { Props } from '@app/ui/button';\nexport type Copy = Props;");
+    let default = project.check();
+    project.spec.libraries[1].tsconfig.verbatim_module_syntax = true;
+
+    // Act: check it with the option.
+    let error = project.check_error();
+
+    // Assert: only the option rejects it.
+    assert!(default.is_ok(), "{default:?}");
+    assert!(error.contains("TS1484"), "{error}");
+}
+
+#[test]
+fn typecheck_strict_false_allows_implicit_any() {
+    // Arrange: a parameter without a type.
+    let code = "export const echo = (value) => value;";
+
+    // Act: check it by default and without `strict`.
+    let error = check_emit(code, EmitOptions::default()).unwrap_err().to_string();
+    let result = check_emit(code, EmitOptions { strict: Some(false), ..Default::default() });
+
+    // Assert: only strict checking rejects it.
+    assert!(error.contains("TS7006"), "{error}");
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_accepts_every_target() {
+    // Arrange: every edition that the build rules accept.
+    let targets = (2015..=2026).map(|year| format!("es{year}")).chain(["esnext".to_string()]);
+
+    // Act: check a module for each.
+    let results = targets.map(|target| {
+        check_emit("export {};", EmitOptions { target: Some(target), ..Default::default() })
+    });
+    let result: Result<Vec<_>> = results.collect();
+
+    // Assert: none has an error.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// An app rendering an element with a fake `preact`.
+fn preact_project(jsx: Jsx) -> Project {
+    let types = "export namespace h { namespace JSX { interface IntrinsicElements { b: { title?: string } } } }\nexport function h(...args: unknown[]): unknown;\nexport function Fragment(): unknown;";
+    let tsconfig = EmitOptions {
+        jsx,
+        jsx_factory: Some("h".into()),
+        jsx_fragment_factory: Some("Fragment".into()),
+        ..Default::default()
+    };
+    let code =
+        "import { h, Fragment } from 'preact';\nexport const view = <><b title=\"hi\" /></>;";
+    Project::new()
+        .library(
+            &[("app/main.tsx", code)],
+            Library { tsconfig, ..app(&[("preact", "preact@10.0.0")]) },
+        )
+        .package(
+            "preact@10.0.0",
+            &[("package.json", r#"{"types": "index.d.ts"}"#), ("index.d.ts", types)],
+            &[],
+        )
+}
+
+#[test]
+fn typecheck_jsx_factory_types_elements() {
+    // Arrange: an app rendering with `h`, and one with an attribute of the wrong type.
+    let project = preact_project(Jsx::React);
+    let wrong = preact_project(Jsx::React);
+    wrong.write(&[(
+        "app/main.tsx",
+        "import { h } from 'preact';\nexport const view = <b title={1} />;",
+    )]);
 
     // Act: check both.
-    let result = default.check();
-    let error = strict.check_error();
+    let result = project.check();
+    let error = wrong.check_error();
 
-    // Assert: only the second fails.
+    // Assert: elements have the types of the factory.
     assert!(result.is_ok(), "{result:?}");
     assert!(error.contains("TS2322"), "{error}");
+}
+
+#[test]
+fn typecheck_jsx_preserve_passes() {
+    // Arrange: an app whose JSX is left for another tool.
+    let project = preact_project(Jsx::Preserve);
+
+    // Act: check it.
+    let result = project.check();
+
+    // Assert: its elements are still typed.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_many_files_reports_every_error_in_order() {
+    // Arrange: enough files to be checked in parallel, each with an error.
+    let files: Vec<_> = (0..100)
+        .map(|index| {
+            (format!("app/file{index:03}.ts"), format!("export const n{index}: string = 1;"))
+        })
+        .collect();
+    let files: Vec<_> = files.iter().map(|(path, code)| (path.as_str(), code.as_str())).collect();
+    let project = app_project(&files);
+
+    // Act: check them.
+    let error = project.check_error();
+
+    // Assert: there is one error per file, in order.
+    let reported: Vec<_> =
+        error.lines().filter_map(|line| line.split_once('(')).map(|(path, _)| path).collect();
+    let expected: Vec<_> = files.iter().map(|(path, _)| *path).collect();
+    assert_eq!(reported, expected);
 }
 
 #[test]
@@ -284,9 +572,8 @@ fn typecheck_dependency_uses_its_own_package_version() {
 }
 
 #[test]
-fn typecheck_allow_importing_ts_extensions_false_accepts_bare_exports() {
-    // Arrange: bare library and `NpmPackage.exports` imports pointing at `.ts` files with
-    // `allowImportingTsExtensions: false`.
+fn typecheck_exports_of_typescript_sources_pass() {
+    // Arrange: a library and a package that both export `.ts` files under other names.
     let code = "import { button } from '@app/ui/button';\nimport { greeting } from 'greeting';\nexport const out: [number, string] = [button({ label: 'hi' }), greeting];";
     let mut project = button_project(code).package_with_exports(
         "greeting@1.0.0",
@@ -298,36 +585,11 @@ fn typecheck_allow_importing_ts_extensions_false_accepts_bare_exports() {
         &[(".", "index.ts")],
     );
     project.spec.libraries[1].deps.insert("greeting".into(), "greeting@1.0.0".into());
-    project.spec.options.insert("allowImportingTsExtensions".into(), false.into());
 
     // Act: check the app.
     let result = project.check();
 
-    // Assert: neither rewritten bare import triggers a panic or TS5097.
-    assert!(result.is_ok(), "{result:?}");
-}
-
-#[test]
-fn typecheck_rewrite_relative_import_extensions_accepts_bare_exports() {
-    // Arrange: bare library and `NpmPackage.exports` imports with
-    // `rewriteRelativeImportExtensions: true`.
-    let code = "import { button } from '@app/ui/button';\nimport { greeting } from 'greeting';\nexport const out: [number, string] = [button({ label: 'hi' }), greeting];";
-    let mut project = button_project(code).package_with_exports(
-        "greeting@1.0.0",
-        &[
-            ("package.json", r#"{"name": "greeting"}"#),
-            ("index.ts", "export const greeting: string = 'hello';"),
-        ],
-        &[],
-        &[(".", "index.ts")],
-    );
-    project.spec.libraries[1].deps.insert("greeting".into(), "greeting@1.0.0".into());
-    project.spec.options.insert("rewriteRelativeImportExtensions".into(), true.into());
-
-    // Act: check the app.
-    let result = project.check();
-
-    // Assert: no bogus TS2877 error is emitted on bare imports.
+    // Assert: both resolve.
     assert!(result.is_ok(), "{result:?}");
 }
 
@@ -849,4 +1111,803 @@ fn typecheck_package_types_reference_cannot_cross_slots() {
 
     // Assert: the cross-slot `types` target is rejected by the type-reference directive boundary.
     assert!(error.contains("TS2688"), "{error}");
+}
+
+#[test]
+fn typecheck_relative_import_across_cells_fails() {
+    // Arrange: `cell_a//ui:a` depends on `cell_b//ui:b` and tries to import its public file via `..`.
+    let lib_a = Library {
+        id: "cell_a//ui:a".into(),
+        deps: strings(&[("other", "cell_b//ui:b")]),
+        ..Default::default()
+    };
+    let lib_b = Library {
+        id: "cell_b//ui:b".into(),
+        name: "@other/ui".into(),
+        exports: Some(strings(&[(".", "cell_b/ui/b.ts")])),
+        ..Default::default()
+    };
+    let mut project = Project::new()
+        .library(
+            &[("cell_a/ui/a.ts", "import { value } from '../../cell_b/ui/b';\nexport const out = value;")],
+            lib_a,
+        )
+        .library(&[("cell_b/ui/b.ts", "export const value = 1;")], lib_b);
+    project.spec.library = "cell_a//ui:a".into();
+
+    // Act: check `cell_a//ui:a`.
+    let error = project.check_error();
+
+    // Assert: relative imports cannot cross cell boundaries.
+    assert!(error.contains("TS2307"), "{error}");
+}
+
+#[test]
+fn typecheck_package_symlink_escape_fails() {
+    // Arrange: `pkg/index.d.ts` is a symlink targeting a declaration file outside the package root.
+    let project = Project::new()
+        .library(
+            &[("app/main.ts", "import { secret } from 'pkg';\nexport const out: number = secret;")],
+            app(&[("pkg", "pkg@1.0.0")]),
+        )
+        .package("pkg@1.0.0", &[("package.json", r#"{"name": "pkg"}"#)], &[]);
+    project.write(&[("outside.d.ts", "export const secret: number;")]);
+    symlink(
+        project.directory.path().join("outside.d.ts"),
+        project.directory.path().join("npm/pkg@1.0.0/index.d.ts"),
+    )
+    .unwrap();
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: the escaped symlink is hidden from the type checker.
+    assert!(error.contains("TS2307"), "{error}");
+}
+
+#[test]
+fn typecheck_package_exports_override_traversal_fails() {
+    // Arrange: `pkg`'s `exports` override points outside the package root into `other`.
+    let project = Project::new()
+        .library(
+            &[("app/main.ts", "import { secret } from 'pkg';\nexport const out: number = secret;")],
+            app(&[("pkg", "pkg@1.0.0")]),
+        )
+        .package_with_exports(
+            "pkg@1.0.0",
+            &[("package.json", r#"{"name": "pkg"}"#)],
+            &[],
+            &[(".", "../other@1.0.0/index.d.ts")],
+        )
+        .package(
+            "other@1.0.0",
+            &[
+                ("package.json", r#"{"name": "other", "types": "index.d.ts"}"#),
+                ("index.d.ts", "export const secret: number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: unsafe export override is rejected.
+    assert!(error.contains("TS2307"), "{error}");
+}
+
+fn conditional_platform_project(platforms: Vec<Platform>, code: &str) -> Project {
+    let app = Library {
+        id: "//app".into(),
+        deps: strings(&[("pkg", "pkg@1.0.0")]),
+        platforms,
+        ..Default::default()
+    };
+    Project::new().library(&[("app/main.ts", code)], app).package(
+        "pkg@1.0.0",
+        &[
+            (
+                "package.json",
+                r#"{"name": "pkg", "exports": {".": {"browser": "./browser.d.ts", "node": "./node.d.ts"}}}"#,
+            ),
+            ("browser.d.ts", "export const value: string;"),
+            ("node.d.ts", "export const value: number;"),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn typecheck_browser_platform_uses_browser_condition() {
+    // Arrange: a browser-only library importing a package with `browser` and `node` exports only.
+    let project = conditional_platform_project(
+        vec![Platform::Browser],
+        "import { value } from 'pkg';\nexport const out: string = value;",
+    );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: the `browser` export condition resolves.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_node_platform_uses_node_condition() {
+    // Arrange: a node-only library importing a package with `browser` and `node` exports only.
+    let project = conditional_platform_project(
+        vec![Platform::Node],
+        "import { value } from 'pkg';\nexport const out: number = value;",
+    );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: the `node` export condition resolves.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_neutral_platform_skips_browser_and_node_conditions() {
+    // Arrange: a neutral library importing a package without a `default` export condition.
+    let project = conditional_platform_project(
+        vec![Platform::Neutral],
+        "import { value } from 'pkg';\nexport const out: unknown = value;",
+    );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: neither `browser` nor `node` matches for `neutral`.
+    assert!(error.contains("TS2307"), "{error}");
+}
+
+#[test]
+fn typecheck_multi_platform_checks_every_declared_platform() {
+    // Arrange: a library targeting both `browser` and `node` where code only matches `browser`.
+    let project = conditional_platform_project(
+        vec![Platform::Browser, Platform::Node],
+        "import { value } from 'pkg';\nexport const out: string = value;",
+    );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: checking the `node` condition catches the mismatch.
+    assert!(error.contains("TS2322"), "{error}");
+}
+
+#[test]
+fn typecheck_mode_conditions_checks_both_development_and_production() {
+    // Arrange: a package whose `development` and `production` exports disagree on `value`.
+    let app = Library {
+        id: "//app".into(),
+        deps: strings(&[("pkg", "pkg@1.0.0")]),
+        platforms: vec![Platform::Browser],
+        ..Default::default()
+    };
+    let project = Project::new()
+        .library(
+            &[("app/main.ts", "import { value } from 'pkg';\nexport const out: string = value;")],
+            app,
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "pkg", "exports": {".": {"development": "./dev.d.ts", "production": "./prod.d.ts"}}}"#,
+                ),
+                ("dev.d.ts", "export const value: string;"),
+                ("prod.d.ts", "export const value: number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: checking `production` catches the mismatch even though `development` matches.
+    assert!(error.contains("TS2322"), "{error}");
+}
+
+#[test]
+fn typecheck_direct_dep_public_declaration_is_visible() {
+    // Arrange: `//ui` explicitly exports an ambient declaration file.
+    let ui = Library {
+        id: "//ui".into(),
+        name: "@app/ui".into(),
+        exports: Some(strings(&[("./button", "ui/button.ts"), ("./globals", "ui/globals.d.ts")])),
+        ..Default::default()
+    };
+    let project = Project::new()
+        .library(
+            &[("ui/button.ts", BUTTON), ("ui/globals.d.ts", "declare const UI_GLOBAL: number;")],
+            ui,
+        )
+        .library(
+            &[("app/main.ts", "export const out: number = UI_GLOBAL;")],
+            app(&[("@app/ui", "//ui")]),
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: the direct dependency's public declaration is visible.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_direct_dep_private_declaration_does_not_leak() {
+    // Arrange: `//ui` keeps `globals.d.ts` private outside `exports`.
+    let ui = Library {
+        id: "//ui".into(),
+        name: "@app/ui".into(),
+        exports: Some(strings(&[("./button", "ui/button.ts")])),
+        ..Default::default()
+    };
+    let project = Project::new()
+        .library(
+            &[("ui/button.ts", BUTTON), ("ui/globals.d.ts", "declare const UI_PRIVATE: number;")],
+            ui,
+        )
+        .library(
+            &[("app/main.ts", "export const out: number = UI_PRIVATE;")],
+            app(&[("@app/ui", "//ui")]),
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: private ambient declarations of direct dependencies are excluded.
+    assert!(error.contains("TS2304"), "{error}");
+}
+
+#[test]
+fn typecheck_transitive_dep_declaration_does_not_leak() {
+    // Arrange: `//app` depends on `//mid`, which depends on `//leaf` holding ambient globals.
+    let leaf = Library { id: "//leaf".into(), ..Default::default() };
+    let mid =
+        Library { id: "//mid".into(), deps: strings(&[("leaf", "//leaf")]), ..Default::default() };
+    let project = Project::new()
+        .library(&[("leaf/globals.d.ts", "declare const LEAF_GLOBAL: number;")], leaf)
+        .library(&[("mid/mid.ts", "export const mid = 1;")], mid)
+        .library(
+            &[("app/main.ts", "export const out: number = LEAF_GLOBAL;")],
+            app(&[("mid", "//mid")]),
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: ambient declarations from transitive dependencies do not leak into `//app`.
+    assert!(error.contains("TS2304"), "{error}");
+}
+
+#[test]
+fn typecheck_unrelated_library_declaration_does_not_leak() {
+    // Arrange: an unrelated library in the graph defines an ambient global.
+    let other = Library { id: "//other".into(), ..Default::default() };
+    let project = Project::new()
+        .library(&[("other/globals.d.ts", "declare const OTHER_GLOBAL: number;")], other)
+        .library(&[("app/main.ts", "export const out: number = OTHER_GLOBAL;")], app(&[]));
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: ambient declarations from unrelated libraries do not leak into `//app`.
+    assert!(error.contains("TS2304"), "{error}");
+}
+
+#[test]
+fn typecheck_associate_private_declaration_is_visible() {
+    // Arrange: `//app` lists `//ui` as an associate so it may read `//ui`'s private files.
+    let ui = Library {
+        id: "//ui".into(),
+        name: "@app/ui".into(),
+        exports: Some(strings(&[("./button", "ui/button.ts")])),
+        ..Default::default()
+    };
+    let mut project = Project::new()
+        .library(
+            &[("ui/button.ts", BUTTON), ("ui/globals.d.ts", "declare const UI_PRIVATE: number;")],
+            ui,
+        )
+        .library(
+            &[("app/main.ts", "export const out: number = UI_PRIVATE;")],
+            app(&[("@app/ui", "//ui")]),
+        );
+    project.spec.associates.push("//ui".into());
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: associates keep access to their private declarations.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_own_declaration_error_fails() {
+    // Arrange: `//app` owns a `.d.ts` file whose interface references an unknown type.
+    let project =
+        app_project(&[("app/types.d.ts", "export interface Broken { value: MissingType; }")]);
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: errors inside the library's own `.d.ts` files are reported.
+    assert!(error.contains("TS2304"), "{error}");
+}
+
+#[test]
+fn typecheck_dependency_declaration_error_is_ignored() {
+    // Arrange: `//ui` has an exported `.d.ts` file with an unknown type, while `//app` is valid.
+    let ui = Library {
+        id: "//ui".into(),
+        name: "@app/ui".into(),
+        exports: Some(strings(&[("./button", "ui/button.ts"), ("./types", "ui/types.d.ts")])),
+        ..Default::default()
+    };
+    let project = Project::new()
+        .library(
+            &[
+                ("ui/button.ts", BUTTON),
+                ("ui/types.d.ts", "export interface Broken { value: MissingType; }"),
+            ],
+            ui,
+        )
+        .library(
+            &[(
+                "app/main.ts",
+                "import { button } from '@app/ui/button';\nexport const out = button({ label: 'ok' });",
+            )],
+            app(&[("@app/ui", "//ui")]),
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: errors in dependency `.d.ts` files remain theirs to report.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_reference_path_to_private_library_file_fails() {
+    // Arrange: `//app` references a private declaration file inside direct dependency `//ui`.
+    let ui = Library {
+        id: "//ui".into(),
+        name: "@app/ui".into(),
+        exports: Some(strings(&[("./button", "ui/button.ts")])),
+        ..Default::default()
+    };
+    let project = Project::new()
+        .library(
+            &[("ui/button.ts", BUTTON), ("ui/private.d.ts", "declare const UI_PRIVATE: number;")],
+            ui,
+        )
+        .library(
+            &[(
+                "app/main.ts",
+                "/// <reference path=\"../ui/private.d.ts\" />\nexport const out: number = UI_PRIVATE;",
+            )],
+            app(&[("@app/ui", "//ui")]),
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: triple-slash path references cannot bypass `GraphResolver` into private files.
+    assert!(error.contains("../ui/private.d.ts"), "{error}");
+}
+
+#[test]
+fn typecheck_reference_path_to_undeclared_npm_slot_fails() {
+    // Arrange: `secret@1.0.0` sits in slot 0 without being declared in `//app`'s deps or types.
+    let project = Project::new()
+        .library(
+            &[(
+                "app/main.ts",
+                "/// <reference path=\"/npm/0/node_modules/secret/index.d.ts\" />\nexport const out: number = SECRET;",
+            )],
+            app(&[]),
+        )
+        .package(
+            "secret@1.0.0",
+            &[
+                ("package.json", r#"{"name": "secret", "types": "index.d.ts"}"#),
+                ("index.d.ts", "declare const SECRET: number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: undeclared npm slots are not readable through triple-slash path references.
+    assert!(error.contains("SECRET") || error.contains("TS6053"), "{error}");
+}
+
+#[test]
+fn typecheck_reference_path_to_own_and_public_dep_declaration_passes() {
+    // Arrange: `//app` references its own `.d.ts` and an exported `.d.ts` from direct dep `//ui`.
+    let ui = Library {
+        id: "//ui".into(),
+        name: "@app/ui".into(),
+        exports: Some(strings(&[("./button", "ui/button.ts"), ("./public", "ui/public.d.ts")])),
+        ..Default::default()
+    };
+    let project = Project::new()
+        .library(
+            &[("ui/button.ts", BUTTON), ("ui/public.d.ts", "declare const UI_PUBLIC: number;")],
+            ui,
+        )
+        .library(
+            &[
+                ("app/local.d.ts", "declare const APP_LOCAL: number;"),
+                (
+                    "app/main.ts",
+                    "/// <reference path=\"./local.d.ts\" />\n/// <reference path=\"../ui/public.d.ts\" />\nexport const out: [number, number] = [APP_LOCAL, UI_PUBLIC];",
+                ),
+            ],
+            app(&[("@app/ui", "//ui")]),
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: legitimate same-library and public dependency path references continue to pass.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_reference_path_across_npm_slots_fails() {
+    // Arrange: `//app` declares `pkg` (slot 0) and `other` (slot 1); `pkg` references slot 1.
+    let project = Project::new()
+        .library(
+            &[("app/main.ts", "import 'pkg';\nexport const out: number = OTHER_GLOBAL;")],
+            app(&[("pkg", "pkg@1.0.0"), ("other", "other@1.0.0")]),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r#"{"name": "pkg", "types": "index.d.ts"}"#),
+                (
+                    "index.d.ts",
+                    "/// <reference path=\"../../../1/node_modules/other/index.d.ts\" />\nexport {};",
+                ),
+            ],
+            &[],
+        )
+        .package(
+            "other@1.0.0",
+            &[
+                ("package.json", r#"{"name": "other", "types": "index.d.ts"}"#),
+                ("index.d.ts", "declare const OTHER_GLOBAL: number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: packages cannot read sibling npm slots via triple-slash path references.
+    assert!(error.contains("other/index.d.ts"), "{error}");
+}
+
+#[test]
+fn typecheck_aliased_untyped_dep_resolves_real_types_package() {
+    // Arrange: untyped `ms@2.1.3` is aliased as `ms2`, while types live under `@types/ms`.
+    let project = Project::new()
+        .library(
+            &[("app/main.ts", "import ms2 from 'ms2';\nexport const out: string = ms2(10);")],
+            app_with_types(&[("ms2", "ms@2.1.3")], &[("@types/ms", "@types/ms@2.1.0")]),
+        )
+        .package("ms@2.1.3", &[("package.json", r#"{"name": "ms"}"#), ("index.js", "")], &[])
+        .package(
+            "@types/ms@2.1.0",
+            &[
+                ("package.json", r#"{"name": "@types/ms", "types": "index.d.ts"}"#),
+                ("index.d.ts", "export default function ms(value: number): string;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: fallback `@types/*` lookup checks the target package's real name (`@types/ms`).
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_aliased_types_entry_loads_ambient_globals() {
+    // Arrange: `//app` aliases `@types/ms@2.1.0` under `@types/ms2` in `types`.
+    let project = Project::new()
+        .library(
+            &[("app/main.ts", "export const out: number = MS_GLOBAL;")],
+            app_with_types(&[], &[("@types/ms2", "@types/ms@2.1.0")]),
+        )
+        .package(
+            "@types/ms@2.1.0",
+            &[
+                ("package.json", r#"{"name": "@types/ms", "types": "index.d.ts"}"#),
+                ("index.d.ts", "declare const MS_GLOBAL: number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: `compilerOptions.types` uses the target package's real name (`ms`).
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_js_module_type_text_uses_string_declaration() {
+    // Arrange: `app/note.js` is overridden to `Loader::Text`, so it exports a string.
+    let library = Library {
+        id: "//app".into(),
+        module_types: BTreeMap::from([(".js".into(), Loader::Text)]),
+        ..Default::default()
+    };
+    let project = Project::new().library(
+        &[
+            ("app/note.js", "not javascript"),
+            ("app/main.ts", "import note from './note.js';\nexport const out: string = note;"),
+        ],
+        library,
+    );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: the overridden `.js` asset resolves to its synthesized string declaration.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+fn hash_import_project(app_code: &str) -> Project {
+    Project::new()
+        .library(&[("app/main.ts", app_code)], app(&[("pkg", "pkg@1.0.0")]))
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r##"{"name": "pkg", "types": "index.d.ts", "imports": {"#d": "dep"}}"##),
+                ("index.d.ts", "import type { V } from '#d';\nexport declare const x: V;"),
+            ],
+            &[("dep", "dep@1.0.0")],
+        )
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "exports": {".": {"types": "./index.d.ts"}}}"#),
+                ("index.d.ts", "export type V = number;"),
+            ],
+            &[],
+        )
+}
+
+#[test]
+fn typecheck_package_hash_import_to_declared_dep_reports_type_mismatch() {
+    // Arrange: `pkg` re-exports a `number` type from declared dep `dep` through `#d`.
+    let project = hash_import_project("import { x } from 'pkg';\nexport const s: string = x;");
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: `x` stays `number` instead of degrading to `any`.
+    assert!(error.contains("TS2322"), "{error}");
+}
+
+#[test]
+fn typecheck_package_hash_import_to_declared_dep_passes_when_matching() {
+    // Arrange: `//app` consumes `x` as `number`, matching `dep`'s exported type.
+    let project = hash_import_project("import { x } from 'pkg';\nexport const n: number = x;");
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: checking succeeds.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_package_hash_import_respects_conditions_and_dep_exports() {
+    // Arrange: `#d` branches on `browser`/`node` into distinct exported subpaths of `dep`.
+    let project = |platforms: Vec<Platform>| {
+        let library =
+            Library { id: "//app".into(), deps: strings(&[("pkg", "pkg@1.0.0")]), platforms, ..Default::default() };
+        Project::new()
+            .library(&[("app/main.ts", "import { x } from 'pkg';\nexport const s: string = x;")], library)
+            .package(
+                "pkg@1.0.0",
+                &[
+                    (
+                        "package.json",
+                        r##"{"name": "pkg", "types": "index.d.ts", "imports": {"#d": {"browser": "dep/browser", "node": "dep/node"}}}"##,
+                    ),
+                    ("index.d.ts", "import type { V } from '#d';\nexport declare const x: V;"),
+                ],
+                &[("dep", "dep@1.0.0")],
+            )
+            .package(
+                "dep@1.0.0",
+                &[
+                    (
+                        "package.json",
+                        r#"{"name": "dep", "exports": {"./browser": "./browser.d.ts", "./node": "./node.d.ts"}}"#,
+                    ),
+                    ("browser.d.ts", "export type V = string;"),
+                    ("node.d.ts", "export type V = number;"),
+                ],
+                &[],
+            )
+    };
+
+    // Act: check browser-only and multi-platform libraries.
+    let browser = project(vec![Platform::Browser]).check();
+    let multi = project(vec![Platform::Browser, Platform::Node]).check_error();
+
+    // Assert: browser matches `string`, while node catches the `number` mismatch.
+    assert!(browser.is_ok(), "{browser:?}");
+    assert!(multi.contains("TS2322"), "{multi}");
+}
+
+#[test]
+fn typecheck_package_hash_import_scoped_alias_and_fallback_resolves() {
+    // Arrange: `#d` falls back from an undeclared package to a scoped alias for `dep`.
+    let project = Project::new()
+        .library(&[("app/main.ts", "import { x } from 'pkg';\nexport const s: string = x;")], app(&[("pkg", "pkg@1.0.0")]))
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "types": "index.d.ts", "imports": {"#d": ["missing", "@scope/alias"]}}"##,
+                ),
+                ("index.d.ts", "import type { V } from '#d';\nexport declare const x: V;"),
+            ],
+            &[("@scope/alias", "dep@1.0.0")],
+        )
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "exports": "./index.d.ts"}"#),
+                ("index.d.ts", "export type V = number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: the fallback resolves the aliased scoped dependency and flags the mismatch.
+    assert!(error.contains("TS2322"), "{error}");
+}
+
+#[test]
+fn typecheck_package_hash_import_switches_to_target_dep_scope() {
+    // Arrange: `pkg` imports `dep` via `#d`, and `dep` imports `subdep` (not declared by `pkg`).
+    let project = Project::new()
+        .library(&[("app/main.ts", "import { x } from 'pkg';\nexport const s: string = x;")], app(&[("pkg", "pkg@1.0.0")]))
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r##"{"name": "pkg", "types": "index.d.ts", "imports": {"#d": "dep"}}"##),
+                ("index.d.ts", "import type { V } from '#d';\nexport declare const x: V;"),
+            ],
+            &[("dep", "dep@1.0.0")],
+        )
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "exports": "./index.d.ts"}"#),
+                ("index.d.ts", "export type { V } from 'subdep';"),
+            ],
+            &[("subdep", "subdep@1.0.0")],
+        )
+        .package(
+            "subdep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "subdep", "exports": "./index.d.ts"}"#),
+                ("index.d.ts", "export type V = number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let error = project.check_error();
+
+    // Assert: `dep` resolves `subdep` in its own slot after `realpath` canonicalization.
+    assert!(error.contains("TS2322"), "{error}");
+}
+
+#[test]
+fn typecheck_package_hash_import_to_undeclared_dep_does_not_leak() {
+    // Arrange: `//app` declares both `pkg` and `other`, while `pkg` does not declare `other`.
+    let project = Project::new()
+        .library(
+            &[("app/main.ts", "import { x } from 'pkg';\nexport const s: string = x;")],
+            app(&[("pkg", "pkg@1.0.0"), ("other", "other@1.0.0")]),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r##"{"name": "pkg", "types": "index.d.ts", "imports": {"#d": "other"}}"##),
+                ("index.d.ts", "import type { V } from '#d';\nexport declare const x: V;"),
+            ],
+            &[],
+        )
+        .package(
+            "other@1.0.0",
+            &[
+                ("package.json", r#"{"name": "other", "exports": "./index.d.ts"}"#),
+                ("index.d.ts", "export type V = number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: `other`'s `number` type does not leak through `#d` into `pkg`.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_package_hash_import_respects_dep_exports_boundary() {
+    // Arrange: `dep` exports only `.`, and `pkg` points `#d` at `dep/secret.d.ts`.
+    let project = Project::new()
+        .library(&[("app/main.ts", "import { x } from 'pkg';\nexport const s: string = x;")], app(&[("pkg", "pkg@1.0.0")]))
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r##"{"name": "pkg", "types": "index.d.ts", "imports": {"#d": "dep/secret.d.ts"}}"##),
+                ("index.d.ts", "import type { V } from '#d';\nexport declare const x: V;"),
+            ],
+            &[("dep", "dep@1.0.0")],
+        )
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "exports": {".": "./index.d.ts"}}"#),
+                ("index.d.ts", "export type V = string;"),
+                ("secret.d.ts", "export type V = number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: `dep`'s unexported `secret.d.ts` does not resolve through `#d`.
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn typecheck_package_relative_import_into_mounted_dep_does_not_leak() {
+    // Arrange: `pkg` declares `dep`, then tries a relative import into `../dep/index.d.ts`.
+    let project = Project::new()
+        .library(&[("app/main.ts", "import { x } from 'pkg';\nexport const s: string = x;")], app(&[("pkg", "pkg@1.0.0")]))
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r#"{"name": "pkg", "types": "index.d.ts"}"#),
+                ("index.d.ts", "import type { V } from '../dep/index.d.ts';\nexport declare const x: V;"),
+            ],
+            &[("dep", "dep@1.0.0")],
+        )
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "exports": "./index.d.ts"}"#),
+                ("index.d.ts", "export type V = number;"),
+            ],
+            &[],
+        );
+
+    // Act: check `//app`.
+    let result = project.check();
+
+    // Assert: mounting `dep` for `#imports` does not allow relative traversal into it.
+    assert!(result.is_ok(), "{result:?}");
 }

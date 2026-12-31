@@ -1,4 +1,4 @@
-load("//:defs.bzl", "npm_lock_test", "npm_packages", "rolldown_bundle", "rolldown_lib")
+load("//:defs.bzl", "npm_lock_test", "npm_packages", "rolldown_bundle", "rolldown_lib", "tsconfig")
 load(":npm_lock.json", lock = "value")
 
 rolldown_bundle(
@@ -12,7 +12,17 @@ rolldown_lib(
     name = "register",
     srcs = ["register.ts"],
     platforms = ["node"],
+    tsconfig = ":tsconfig",
     deps = [":@happy-dom/global-registrator"],
+)
+
+# Registering the simulated DOM adds its globals to Node.
+tsconfig(
+    name = "tsconfig",
+    lib = [
+        "esnext",
+        "dom",
+    ],
 )
 
 npm_packages(lock)

@@ -1,6 +1,6 @@
 """Load-time tests for the label and argument helpers in `//buck2:npm.bzl`."""
 
-load("//buck2:npm.bzl", "dep_id", "package_label", "validate_npm_lib")
+load("//buck2:npm.bzl", "dep_id", "npm_directory_files", "package_label", "validate_npm_lib")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_npm_helpers():
@@ -8,6 +8,7 @@ def check_npm_helpers():
     _dep_id_matches_label_id()
     _package_label_expands_short_labels()
     _validate_npm_lib_rejects_mixed_arguments()
+    _npm_directory_files_rejects_bad_prefixes_and_collisions()
 
 def _dep_id_matches_label_id():
     owner = "app//npm/a:a_package"
@@ -39,3 +40,29 @@ def _validate_npm_lib_rejects_mixed_arguments():
     ]:
         if validate_npm_lib(src, deps, transitive, attributes) == None:
             fail("expected an error for {}".format(repr((src, deps, transitive, attributes))))
+
+def _npm_directory_files_rejects_bad_prefixes_and_collisions():
+    manifest = "manifest-artifact"
+    index = "index-artifact"
+    other = "other-artifact"
+    files, error = npm_directory_files(
+        "//pkg:greeting",
+        "third_party/greeting/package.json",
+        manifest,
+        [("third_party/greeting/package.json", manifest), ("third_party/greeting/src/index.ts", index)],
+    )
+    assert_eq(None, error)
+    assert_eq({"package.json": manifest, "src/index.ts": index}, files)
+    root_files, root_error = npm_directory_files("//pkg:root", "package.json", manifest, [("index.ts", index)])
+    assert_eq(None, root_error)
+    assert_eq({"package.json": manifest, "index.ts": index}, root_files)
+    for text, manifest_path, srcs in [
+        ("must be named `package.json`", "third_party/my_package.json", []),
+        ("outside package directory", "third_party/greeting/package.json", [("other/index.ts", index)]),
+        ("duplicate package file", "third_party/greeting/package.json", [("third_party/greeting/src/index.ts", index), ("third_party/greeting/src/index.ts", other)]),
+        ("duplicate package file", "third_party/greeting/package.json", [("third_party/greeting/package.json", manifest), ("third_party/greeting/package.json", manifest)]),
+        ("collides with `package_json`", "third_party/greeting/package.json", [("third_party/greeting/package.json", other)]),
+    ]:
+        _, actual = npm_directory_files("//pkg:a", manifest_path, manifest, srcs)
+        if actual == None or text not in actual:
+            fail("expected {} in {}".format(repr(text), repr(actual)))

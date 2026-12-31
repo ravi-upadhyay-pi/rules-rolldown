@@ -25,10 +25,28 @@ NpmPackageInfo = provider(
     },
 )
 
+TsConfigInfo = provider(
+    doc = "TypeScript compiler options.",
+    fields = {
+        # Option name to value, leaving out options that were not set.
+        "options": provider_field(dict),
+    },
+)
+
 def label_id(label):
     """Formats a label without its configuration."""
     return str(label.raw_target())
 
 def owned_path(ctx, artifact):
-    """An artifact's logical path."""
-    return ctx.label.package + "/" + artifact.short_path if ctx.label.package else artifact.short_path
+    """An artifact's logical path, scoped by cell and package."""
+    path = ctx.label.package + "/" + artifact.short_path if ctx.label.package else artifact.short_path
+    return ctx.label.cell + "/" + path if ctx.label.cell else path
+
+def unique_artifact_map(owner, field, pairs):
+    """Builds a path-to-artifact dict, returning `(map, error)` if two entries share a path."""
+    result = {}
+    for path, artifact in pairs:
+        if path in result:
+            return None, "%s: duplicate `%s` path %r" % (owner, field, path)
+        result[path] = artifact
+    return result, None

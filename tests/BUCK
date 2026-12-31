@@ -1,12 +1,16 @@
 load(":cli_test.bzl", "check_cli_helpers")
 load(":core_test.bzl", "check_core_helpers")
 load(":npm_test.bzl", "check_npm_helpers")
+load(":providers_test.bzl", "check_provider_helpers")
 load(":toolchain_test.bzl", "check_toolchain_helpers")
+load(":tsconfig_test.bzl", "check_tsconfig_helpers")
 
 check_cli_helpers()
 check_core_helpers()
 check_npm_helpers()
+check_provider_helpers()
 check_toolchain_helpers()
+check_tsconfig_helpers()
 
 rust_test(
     name = "adapters_test",

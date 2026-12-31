@@ -80,7 +80,7 @@ fn check_node_builtin_fails_for_browser_library() {
     let result = node.check("//app");
 
     // Assert: only the library that claims browser support fails.
-    assert!(error.contains("`node:fs` does not exist in browsers"), "{error}");
+    assert!(error.contains("`node:fs` only exists in Node"), "{error}");
     assert!(result.is_ok(), "{result:?}");
 }
 

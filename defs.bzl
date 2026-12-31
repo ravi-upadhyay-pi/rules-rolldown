@@ -13,6 +13,7 @@ load(
     _rolldown_npm_lib = "rolldown_npm_lib",
     _rolldown_test = "rolldown_test",
     _rolldown_toolchain = "rolldown_toolchain",
+    _tsconfig = "tsconfig",
 )
 
 npm_lock_test = _npm_lock_test
@@ -26,3 +27,4 @@ rolldown_lib = _rolldown_lib
 rolldown_npm_lib = _rolldown_npm_lib
 rolldown_test = _rolldown_test
 rolldown_toolchain = _rolldown_toolchain
+tsconfig = _tsconfig

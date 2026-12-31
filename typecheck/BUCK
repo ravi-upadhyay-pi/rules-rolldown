@@ -52,5 +52,5 @@ rust_test(
     deps = [
         ":typecheck",
         "//graph:graph",
-    ] + rust_deps("anyhow", "serde_json", "tempfile"),
+    ] + rust_deps("anyhow", "tempfile"),
 )

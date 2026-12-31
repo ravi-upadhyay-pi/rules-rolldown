@@ -26,8 +26,8 @@ pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
     let mut problems = Vec::new();
     for ((path, specifier), import) in &imports {
         if is_nodejs_builtin_module(specifier) {
-            if library.platforms.contains(&Platform::Browser) {
-                problems.push(format!("{path}: `{specifier}` does not exist in browsers"));
+            if library.platforms.iter().any(|platform| *platform != Platform::Node) {
+                problems.push(format!("{path}: `{specifier}` only exists in Node"));
             }
             continue;
         }

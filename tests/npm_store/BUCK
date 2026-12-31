@@ -39,6 +39,8 @@ rolldown_test(
     name = "bundle_test",
     srcs = ["app.test.tsx"],
     env = "node",
+    # The packages in this store have no types.
+    typecheck = False,
     deps = [
         "//tests/npm_store/npm/ms/3.0.0:ms",
         "//tests/npm_store/npm/react/19.1.0:react",

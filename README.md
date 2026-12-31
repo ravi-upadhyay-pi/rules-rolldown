@@ -13,12 +13,15 @@ rolldown_lib(
     module_name = "@app/ui",
     exports = {".": "button.tsx"},
     prebundle = True,
+    types = ["//npm/scopes/types/react/19.1.0:react"],
     deps = ["//npm/react/19.1.0:react"],
 )
 
 rolldown_lib(
     name = "main",
     srcs = ["main.tsx"],
+    platforms = ["browser"],
+    types = ["//npm/scopes/types/react-dom/19.1.0:react-dom"],
     deps = [":ui", "//npm/react/19.1.0:react", "//npm/react-dom/19.1.0:react-dom"],
 )
 
@@ -28,6 +31,7 @@ rolldown_test(
     name = "ui_test",
     srcs = ["button.test.tsx"],
     associates = [":ui"],
+    types = ["//npm/scopes/types/react-dom/19.1.0:react-dom"],
     deps = ["//npm/react/19.1.0:react", "//npm/react-dom/19.1.0:react-dom"],
 )
 ```
@@ -61,7 +65,8 @@ To check a program yourself, link it from sources with `-c rolldown.force_raw=tr
 | `rolldown_test` | Runs `*.test.*` files. A test fails by throwing. |
 | `rolldown_npm_lib` | One npm package. |
 | `rolldown_cli` | A runner that includes your own Rust plugins. |
-| `rolldown_toolchain` | Declares the runner, type checker, and Node.js runtime used by the rules across a workspace. |
+| `rolldown_toolchain` | Declares the runner, type checker, Node.js runtime, and defaults used by the rules across a workspace. |
+| `tsconfig` | TypeScript compiler options shared by libraries and tests. |
 
 ### Libraries
 
@@ -72,28 +77,76 @@ check reads only the library's own files.
 Without `exports`, dependents may import any file by relative path. With `exports`, only the listed
 files are public. `module_name` gives the library an import name, such as `@app/ui/badge`.
 
+Assets are imported from code. A `*.module.css` file exports its class names, and any other
+stylesheet exports nothing: `import styles from "./box.module.css"`, but `import "./reset.css"`.
+
+### Compiler options
+
+`tsconfig` targets replace `tsconfig.json`. Compiling and type checking read the same options, so
+they cannot disagree about JSX, decorators, or class fields:
+
+```starlark
+load("@rules_rolldown//:defs.bzl", "rolldown_lib", "tsconfig")
+
+tsconfig(
+    name = "base",
+    no_unchecked_indexed_access = True,
+)
+
+tsconfig(
+    name = "preact",
+    extends = ":base",
+    jsx = "react",
+    jsx_factory = "h",
+    jsx_fragment_factory = "Fragment",
+)
+
+rolldown_lib(
+    name = "widget",
+    srcs = ["widget.tsx"],
+    tsconfig = ":preact",
+    deps = ["//npm/preact/10.0.0:preact"],
+)
+```
+
+| Option | Default |
+|---|---|
+| `jsx` | `react-jsx`; or `react-jsxdev`, `react`, `preserve` |
+| `jsx_import_source`, `jsx_factory`, `jsx_fragment_factory` | React's |
+| `experimental_decorators`, `emit_decorator_metadata` | Off |
+| `use_define_for_class_fields` | On, unless `target` is older than `es2022` |
+| `verbatim_module_syntax`, `isolated_declarations` | Off |
+| `strict`, `no_unchecked_side_effect_imports` | On |
+| `no_unchecked_indexed_access`, `exact_optional_property_types`, `erasable_syntax_only` | Off |
+| `lib` | `esnext`, plus `dom` and `dom.iterable` for `platforms = ["browser"]` |
+| `target` | `esnext`; a bundle's own `target` applies to all of its code |
+
+`extends` takes another `tsconfig`, whose options apply unless they are set again. The build decides
+how modules are found and where output goes, so there are no options such as `module` or `paths`.
+With `jsx = "preserve"`, elements stay in the output for another tool to compile.
+
 ### Type checking
 
-`typecheck = True` on a library makes building it fail on type errors:
+Building a library or test fails on type errors in its own files:
 
 ```starlark
 rolldown_lib(
     name = "ui",
     srcs = ["button.tsx"],
-    typecheck = True,
     types = ["//npm/scopes/types/react/19.1.0:react"],
     deps = ["//npm/react/19.1.0:react"],
 )
 ```
 
 - The checker is [tsrs](https://github.com/oxc-project/tsrs), a Rust port of the TypeScript 7 checker.
-  It is built from source, separately from the runner, and only when a library asks for it.
+  It is built from source, separately from the runner, and only when something is checked.
 - Imports follow the same rules as linking, so each library and package sees its own dependencies.
 - `types` lists packages that contain only declarations, such as `@types/react`. They are never
   bundled.
-- Checks are strict. Pass a dict of `compilerOptions` to change that:
-  `typecheck = {"noUncheckedIndexedAccess": True}`.
-- Only errors in the library's own files are reported. Turn it on for each library you want checked.
+- Only code for `platforms = ["browser"]` sees `window` and `document`. For other code that uses them,
+  set `lib` in its `tsconfig`.
+- `typecheck = False` turns checking off for one target. `default_typecheck` and `default_tsconfig` on
+  the `rolldown_toolchain` set the defaults of a workspace.
 - Declare virtual modules, and other imports that plugins provide, in a `.d.ts` file in `srcs`.
 
 The check is a separate action. It reads the sources of dependencies, so it runs again when they
@@ -117,11 +170,12 @@ running server then switches to the new files.
 
 ### Platform and mode
 
-The bundle decides `platform` (`browser` or `node`), `mode` (`production` or `development`),
+The bundle decides `platform` (`browser`, `node`, or `neutral`), `mode` (`production` or `development`),
 `target`, and constants in `define`. Mode sets `process.env.NODE_ENV` and the matching package
-condition everywhere. A library works on both platforms unless it sets `platforms`, so one library
-can serve a server-rendered bundle and a browser bundle. A `define` on a library wins over the
-bundle's.
+condition everywhere. A library works on every platform unless it sets `platforms`, so one library
+can serve a server-rendered bundle and a browser bundle. `neutral` means any JavaScript runtime: such
+a library can be part of every bundle, and such a bundle assumes neither a browser nor Node. A
+`define` on a library wins over the bundle's.
 
 ### Tests
 
@@ -234,7 +288,6 @@ To migrate a repository step by step:
 
 ## Limits
 
-- Types are checked only in libraries that set `typecheck`, not in `rolldown_test` sources.
 - Assets are imported (`import logo from "./logo.svg"`). `new URL("./logo.svg", import.meta.url)` is
   left as written, so its file is not copied.
 - With several entries or dynamic imports, shared chunks can run earlier than in the source order. Set

@@ -405,6 +405,901 @@ fn link_package_with_empty_name_uses_its_exports_by_path() {
     // Act: run every form.
     let logs = project.run(Mode::Production);
 
-    // Assert: the package was found through `main`.
+    // Assert: the package was found through `exports`.
     assert_eq!(logs, ["found"]);
+}
+
+#[test]
+fn link_package_relative_import_traversal_fails() {
+    // Arrange: `pkg` tries to import a sibling package directly via `../`.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r#"{"name": "pkg", "type": "module"}"#),
+                ("index.js", "import '../other@1.0.0/index.js';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "other@1.0.0",
+            &[
+                ("package.json", r#"{"name": "other", "type": "module"}"#),
+                ("index.js", "log('escaped');"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'pkg';")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: traversal outside `pkg`'s root is rejected.
+    assert!(error.contains("escapes package root"), "{error}");
+}
+
+#[test]
+fn link_package_hash_import_traversal_fails() {
+    // Arrange: `pkg` maps `#escape` in `package.json` `imports` outside its root.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#escape": "../../secret.js"}}"##,
+                ),
+                ("index.js", "import '#escape';"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'pkg';")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    project.write(&[("secret.js", "log('secret');")]);
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: `#imports` cannot escape the package root.
+    assert!(
+        error.contains("escapes package root") || error.contains("Invalid \"exports\" target"),
+        "{error}"
+    );
+}
+
+#[test]
+fn link_package_manifest_exports_traversal_fails() {
+    // Arrange: `pkg`'s `package.json` exports a file outside its root.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[("package.json", r#"{"name": "pkg", "exports": {".": "../other@1.0.0/index.js"}}"#)],
+            json!({}),
+        )
+        .package(
+            "other@1.0.0",
+            &[("package.json", r#"{"name": "other"}"#), ("index.js", "log('escaped');")],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'pkg';")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: manifest export traversal is rejected.
+    assert!(
+        error.contains("escapes package root") || error.contains("Invalid \"exports\" target"),
+        "{error}"
+    );
+}
+
+#[test]
+fn link_package_main_traversal_fails() {
+    // Arrange: `pkg`'s `package.json` `main` points outside its root into `other@1.0.0`.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[("package.json", r#"{"name": "pkg", "main": "../other@1.0.0/index.js"}"#)],
+            json!({}),
+        )
+        .package(
+            "other@1.0.0",
+            &[("package.json", r#"{"name": "other"}"#), ("index.js", "log('escaped');")],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'pkg';")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: `main` traversal outside the package root is rejected.
+    assert!(error.contains("escapes package root"), "{error}");
+}
+
+#[test]
+fn link_package_override_exports_traversal_fails() {
+    // Arrange: an `NpmPackage.exports` override points outside the package root.
+    let mut project = Project::new()
+        .package("pkg@1.0.0", &[("package.json", r#"{"name": "pkg"}"#)], json!({}))
+        .package(
+            "other@1.0.0",
+            &[("package.json", r#"{"name": "other"}"#), ("index.js", "log('escaped');")],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'pkg';")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    project.packages[0]["exports"] = json!({".": "../other@1.0.0/index.js"});
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: unsafe export override is rejected before resolution.
+    assert!(error.contains("points outside package"), "{error}");
+}
+
+#[test]
+fn link_package_symlink_escape_to_outside_file_fails() {
+    // Arrange: `pkg/index.js` is a symlink pointing to a file outside the package root.
+    let project = Project::new()
+        .package("pkg@1.0.0", &[("package.json", r#"{"name": "pkg"}"#)], json!({}))
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'pkg';")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    project.write(&[("secret.js", "log('secret');")]);
+    symlink(project.root().join("secret.js"), project.root().join("npm/pkg@1.0.0/index.js"))
+        .unwrap();
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: symlink escaping the package root is rejected.
+    assert!(error.contains("escapes package root"), "{error}");
+}
+
+#[test]
+fn link_package_symlink_into_other_package_with_symlinked_manifest_fails() {
+    // Arrange: `pkg` symlinks both `package.json` and `index.js` into `other@1.0.0`.
+    let project = Project::new()
+        .package("pkg@1.0.0", &[], json!({}))
+        .package(
+            "other@1.0.0",
+            &[("package.json", r#"{"name": "other"}"#), ("index.js", "log('other');")],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'pkg';")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    std::fs::create_dir_all(project.root().join("npm/pkg@1.0.0")).unwrap();
+    symlink(
+        project.root().join("npm/other@1.0.0/package.json"),
+        project.root().join("npm/pkg@1.0.0/package.json"),
+    )
+    .unwrap();
+    symlink(
+        project.root().join("npm/other@1.0.0/index.js"),
+        project.root().join("npm/pkg@1.0.0/index.js"),
+    )
+    .unwrap();
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: symlinks targeting another package's real root are rejected.
+    assert!(error.contains("escapes package root"), "{error}");
+}
+
+#[test]
+fn link_nameless_package_unexported_subpath_fails() {
+    // Arrange: a package without a `name` whose `exports` only exposes `.`.
+    let project = Project::new()
+        .package(
+            "nameless@1.0.0",
+            &[
+                ("package.json", r#"{"exports": {".": "./index.js"}}"#),
+                ("index.js", "module.exports = 'public';"),
+                ("secret.js", "module.exports = 'secret';"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import 'nameless/secret.js';")],
+            json!({"deps": {"nameless": "nameless@1.0.0"}}),
+        );
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: the unexported subpath is rejected even without a package name.
+    assert!(error.contains("not exported") || error.contains("secret.js"), "{error}");
+}
+
+#[test]
+fn link_nameless_package_uses_exports_over_main() {
+    // Arrange: a package with an empty name whose `main` and `exports` point to different files.
+    let project = Project::new()
+        .package(
+            "nameless@1.0.0",
+            &[
+                ("package.json", r#"{"name": "", "main": "wrong.js", "exports": "./index.js"}"#),
+                ("wrong.js", "module.exports = 'wrong';"),
+                ("index.js", "module.exports = 'exported';"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import value from 'nameless';\nlog(value);")],
+            json!({"deps": {"nameless": "nameless@1.0.0"}}),
+        );
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: `exports` wins over `main` even when `name` is empty.
+    assert_eq!(logs, ["exported"]);
+}
+
+#[test]
+fn link_package_hash_import_declared_dep_resolves() {
+    // Arrange: `pkg` maps `#dep` in `imports` to its declared npm dependency `dep`.
+    let project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "type": "module", "exports": "./index.js"}"#),
+                ("index.js", "export const value = 'from-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#dep": "dep"}}"##,
+                ),
+                ("index.js", "export { value } from '#dep';"),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: `#dep` resolves to the declared dependency.
+    assert_eq!(logs, ["from-dep"]);
+}
+
+#[test]
+fn link_package_hash_import_undeclared_dep_fails() {
+    // Arrange: `pkg` maps `#dep` to `dep`, which is not declared in `deps`.
+    let project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "type": "module", "exports": "./index.js"}"#),
+                ("index.js", "export const value = 'from-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#dep": "dep"}}"##,
+                ),
+                ("index.js", "export { value } from '#dep';"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: `#imports` cannot reach an undeclared package.
+    assert!(error.contains("#dep"), "{error}");
+}
+
+#[test]
+fn link_package_hash_import_array_prefers_declared_dep() {
+    // Arrange: `#dep` lists a declared dependency before a local fallback file.
+    let project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "type": "module", "exports": "./index.js"}"#),
+                ("index.js", "export const value = 'from-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#dep": ["dep", "./fallback.js"]}}"##,
+                ),
+                ("fallback.js", "export const value = 'fallback';"),
+                ("index.js", "export { value } from '#dep';"),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: the declared dependency wins instead of falling through to `./fallback.js`.
+    assert_eq!(logs, ["from-dep"]);
+}
+
+#[test]
+fn link_package_hash_import_scoped_dep_subpath_resolves() {
+    // Arrange: `pkg` maps `#scoped` to an exported subpath of a declared scoped dependency.
+    let project = Project::new()
+        .package(
+            "@scope/dep@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "@scope/dep", "type": "module", "exports": {"./sub": "./sub.js"}}"#,
+                ),
+                ("sub.js", "export const value = 'scoped-sub';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#scoped": "@scope/dep/sub"}}"##,
+                ),
+                ("index.js", "export { value } from '#scoped';"),
+            ],
+            json!({"@scope/dep": "@scope/dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: the scoped dependency subpath resolves cleanly.
+    assert_eq!(logs, ["scoped-sub"]);
+}
+
+#[test]
+fn link_package_js_extension_aliases_resolve_typescript() {
+    // Arrange: a package importing `.mjs`, `.cjs`, and `.jsx` specifiers backed by `.mts`, `.cts`, and `.tsx`.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r#"{"name": "pkg", "type": "module"}"#),
+                ("index.js", "import { a } from './a.mjs';\nimport { b } from './b.cjs';\nimport { c } from './c.jsx';\nexport const values = [a, b, c];"),
+                ("a.mts", "export const a: string = 'mts';"),
+                ("b.cts", "exports.b = 'cts' as string;"),
+                ("c.tsx", "export const c: string = 'tsx';"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { values } from 'pkg';\nlog(values.join(','));")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: all three extension aliases match TypeScript sources.
+    assert_eq!(logs, ["mts,cts,tsx"]);
+}
+
+#[test]
+fn link_package_node_builtin_allowed_with_flag() {
+    // Arrange: a browser bundle with `allow_node_builtins` linking an npm package that imports `node:fs`.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r#"{"name": "pkg", "type": "module"}"#),
+                ("index.js", "import { readFileSync } from 'node:fs';\nexport const run = () => readFileSync('x');"),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { run } from 'pkg';\nexport { run };")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser", "allow_node_builtins": true}));
+
+    // Act: link.
+    let outputs = project.link(Form::Raw, Mode::Production).unwrap();
+
+    // Assert: `node:fs` stays external instead of failing resolution.
+    assert!(output(&outputs, "app.mjs").contains("node:fs"));
+}
+
+#[test]
+fn link_package_browser_field_relative_to_declared_dep_resolves() {
+    // Arrange: a browser package mapping `./node.js` to its declared dependency `browser-dep`.
+    let project = Project::new()
+        .package(
+            "browser-dep@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "browser-dep", "type": "module", "exports": "./index.js"}"#,
+                ),
+                ("index.js", "export const value = 'from-browser-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "pkg", "type": "module", "browser": {"./node.js": "browser-dep"}}"#,
+                ),
+                ("index.js", "export { value } from './node.js';"),
+                ("node.js", "export const value = 'from-node';"),
+            ],
+            json!({"browser-dep": "browser-dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser"}));
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: `./node.js` resolves to `browser-dep`.
+    assert_eq!(logs, ["from-browser-dep"]);
+}
+
+#[test]
+fn link_package_browser_field_bare_to_declared_dep_resolves() {
+    // Arrange: a browser package remapping declared `node-dep` to declared `browser-dep`.
+    let project = Project::new()
+        .package(
+            "node-dep@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "node-dep", "type": "module", "exports": "./index.js"}"#,
+                ),
+                ("index.js", "export const value = 'from-node-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "browser-dep@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "browser-dep", "type": "module", "exports": "./index.js"}"#,
+                ),
+                ("index.js", "export const value = 'from-browser-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "pkg", "type": "module", "browser": {"node-dep": "browser-dep"}}"#,
+                ),
+                ("index.js", "export { value } from 'node-dep';"),
+            ],
+            json!({"node-dep": "node-dep@1.0.0", "browser-dep": "browser-dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser"}));
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: `browser-dep` replaces `node-dep`.
+    assert_eq!(logs, ["from-browser-dep"]);
+}
+
+#[test]
+fn link_package_browser_field_bare_to_undeclared_dep_fails() {
+    // Arrange: `pkg` remaps `node-dep` to `browser-dep`, which is not in `pkg`'s `deps`.
+    let project = Project::new()
+        .package(
+            "node-dep@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "node-dep", "type": "module", "exports": "./index.js"}"#,
+                ),
+                ("index.js", "export const value = 'from-node-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "browser-dep@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "browser-dep", "type": "module", "exports": "./index.js"}"#,
+                ),
+                ("index.js", "export const value = 'from-browser-dep';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "pkg", "type": "module", "browser": {"node-dep": "browser-dep"}}"#,
+                ),
+                ("index.js", "export { value } from 'node-dep';"),
+            ],
+            json!({"node-dep": "node-dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser"}));
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: the missing replacement fails instead of silently bundling `node-dep`.
+    assert!(error.contains("browser-dep") || error.contains("node-dep"), "{error}");
+}
+
+#[test]
+fn link_package_hash_import_node_builtin_allowed_with_flag() {
+    // Arrange: a browser bundle with `allow_node_builtins` linking `#crypto -> node:crypto`.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#crypto": "node:crypto"}}"##,
+                ),
+                (
+                    "index.js",
+                    "import { randomUUID } from '#crypto';\nexport const run = () => randomUUID();",
+                ),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { run } from 'pkg';\nexport { run };")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser", "allow_node_builtins": true}));
+
+    // Act: link.
+    let outputs = project.link(Form::Raw, Mode::Production).unwrap();
+
+    // Assert: `node:crypto` stays external.
+    assert!(output(&outputs, "app.mjs").contains("node:crypto"));
+}
+
+#[test]
+fn link_package_hash_import_node_builtin_fails_without_flag() {
+    // Arrange: a browser bundle without `allow_node_builtins` linking `#crypto -> node:crypto`.
+    let project = Project::new()
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#crypto": "node:crypto"}}"##,
+                ),
+                (
+                    "index.js",
+                    "import { randomUUID } from '#crypto';\nexport const run = () => randomUUID();",
+                ),
+            ],
+            json!({}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { run } from 'pkg';\nexport { run };")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser"}));
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: `#crypto` cannot resolve to a Node builtin on browser without the flag.
+    assert!(error.contains("node:crypto") || error.contains("#crypto"), "{error}");
+}
+
+#[test]
+fn link_package_hash_import_uses_dep_exports_override() {
+    // Arrange: `dep` overrides `exports` via manifest metadata instead of `package.json`.
+    let mut project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "main": "wrong.js", "exports": "./wrong.js"}"#),
+                ("wrong.js", "export const value = 'wrong';"),
+                ("src/index.ts", "export const value: string = 'override';"),
+                ("src/sub.ts", "export const sub: string = 'override-sub';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#dep": "dep", "#sub": "dep/sub"}}"##,
+                ),
+                ("index.js", "import { value } from '#dep';\nimport { sub } from '#sub';\nexport const result = `${value},${sub}`;"),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { result } from 'pkg';\nlog(result);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    project.packages[0]["exports"] = json!({".": "src/index.ts", "./sub": "src/sub.ts"});
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: `#imports` uses `dep`'s `exports` override over `package.json`.
+    assert_eq!(logs, ["override,override-sub"]);
+}
+
+#[test]
+fn link_package_hash_import_dep_exports_override_blocks_private_subpath() {
+    // Arrange: `dep` has real closed `package.json` `exports` and overrides `.` without exposing `private.js`.
+    let mut project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "exports": {".": "./old.js"}}"#),
+                ("old.js", "export const value = 'old';"),
+                ("src/index.ts", "export const value: string = 'override';"),
+                ("private.js", "export const secret = 'secret';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#priv": "dep/private.js"}}"##,
+                ),
+                ("index.js", "export { secret } from '#priv';"),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { secret } from 'pkg';\nlog(secret);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    project.packages[0]["exports"] = json!({".": "src/index.ts"});
+
+    // Act: link.
+    let error = project.link_error();
+
+    // Assert: closed `package.json` `exports` encapsulation is retained.
+    assert!(error.contains("not exported") || error.contains("private.js"), "{error}");
+}
+
+#[test]
+fn link_package_browser_dep_exports_override_allows_extra_subpath() {
+    // Arrange: `dep` has no `package.json` `exports` and overrides only `.`, while a browser pkg imports `dep/extra.js`.
+    let mut project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "type": "module"}"#),
+                ("src/index.ts", "export const value: string = 'override';"),
+                ("extra.js", "export const extra = 'from-extra';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r#"{"name": "pkg", "type": "module"}"#),
+                ("index.js", "export { extra } from 'dep/extra.js';"),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { extra } from 'pkg';\nlog(extra);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser"}));
+    project.packages[0]["exports"] = json!({".": "src/index.ts"});
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: non-overridden subpaths remain reachable when `package.json` has no `exports`.
+    assert_eq!(logs, ["from-extra"]);
+}
+
+#[test]
+fn link_package_hash_import_dep_exports_override_allows_extra_subpath() {
+    // Arrange: `dep` has no `package.json` `exports` and overrides only `.`, while `#extra` targets `dep/extra.js`.
+    let mut project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "type": "module"}"#),
+                ("src/index.ts", "export const value: string = 'override';"),
+                ("extra.js", "export const extra = 'from-extra';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#extra": "dep/extra.js"}}"##,
+                ),
+                ("index.js", "export { extra } from '#extra';"),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { extra } from 'pkg';\nlog(extra);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    project.packages[0]["exports"] = json!({".": "src/index.ts"});
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: `#imports` can still reach `dep/extra.js` without manifest `exports`.
+    assert_eq!(logs, ["from-extra"]);
+}
+
+#[test]
+fn link_package_hash_import_subpath_override_falls_back_to_main() {
+    // Arrange: `dep` has no `package.json` `exports`, defines `main`, and overrides only `./sub`.
+    let mut project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                ("package.json", r#"{"name": "dep", "type": "module", "main": "main.js"}"#),
+                ("main.js", "export const value = 'from-main';"),
+                ("src/sub.ts", "export const sub: string = 'from-sub';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r##"{"name": "pkg", "type": "module", "imports": {"#dep": "dep", "#sub": "dep/sub"}}"##,
+                ),
+                (
+                    "index.js",
+                    "import { value } from '#dep';\nimport { sub } from '#sub';\nexport const result = `${value},${sub}`;",
+                ),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { result } from 'pkg';\nlog(result);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        );
+    project.packages[0]["exports"] = json!({"./sub": "src/sub.ts"});
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: `.` falls back to `main.js` while `./sub` uses the override.
+    assert_eq!(logs, ["from-main,from-sub"]);
+}
+
+#[test]
+fn link_package_browser_subpath_override_falls_back_to_browser_main() {
+    // Arrange: `dep` has no `package.json` `exports`, defines `browser` and `main`, and overrides only `./sub`.
+    let mut project = Project::new()
+        .package(
+            "dep@1.0.0",
+            &[
+                (
+                    "package.json",
+                    r#"{"name": "dep", "type": "module", "browser": "browser.js", "main": "main.js"}"#,
+                ),
+                ("browser.js", "export const value = 'from-browser';"),
+                ("main.js", "export const value = 'from-main';"),
+                ("src/sub.ts", "export const sub: string = 'from-sub';"),
+            ],
+            json!({}),
+        )
+        .package(
+            "pkg@1.0.0",
+            &[
+                ("package.json", r#"{"name": "pkg", "type": "module"}"#),
+                ("index.js", "export { value } from 'dep';"),
+            ],
+            json!({"dep": "dep@1.0.0"}),
+        )
+        .library(
+            "//app",
+            &[("app/main.ts", "import { value } from 'pkg';\nlog(value);")],
+            json!({"deps": {"pkg": "pkg@1.0.0"}}),
+        )
+        .bundle(json!({"platform": "browser"}));
+    project.packages[0]["exports"] = json!({"./sub": "src/sub.ts"});
+
+    // Act: run every form.
+    let logs = project.run(Mode::Production);
+
+    // Assert: browser entry lookup still follows `browser` before `main`.
+    assert_eq!(logs, ["from-browser"]);
 }

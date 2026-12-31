@@ -1,4 +1,13 @@
-load("//:defs.bzl", "rolldown_test")
+load("//:defs.bzl", "rolldown_test", "tsconfig")
+
+# Node has `WebAssembly`, but only `dom` declares it.
+tsconfig(
+    name = "tsconfig",
+    lib = [
+        "esnext",
+        "dom",
+    ],
+)
 
 rolldown_test(
     name = "node_test",
@@ -8,6 +17,8 @@ rolldown_test(
         "add.wasm": "add.wasm",
         "img/pixel.webp": "img/pixel.webp",
     },
+    tsconfig = ":tsconfig",
+    types = ["//examples/basic_app:@types/node"],
 )
 
 rolldown_test(
@@ -18,6 +29,7 @@ rolldown_test(
         "add.wasm": "add.wasm",
         "img/pixel.webp": "img/pixel.webp",
     },
+    types = ["//examples/basic_app:@types/node"],
 )
 
 # Needs an installed browser.

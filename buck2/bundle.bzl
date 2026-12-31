@@ -4,13 +4,16 @@ load(
     "//buck2:library.bzl",
     "BUNDLE_PLUGIN_ATTRS",
     "PLUGIN_ATTRS",
+    "TYPECHECK_ATTRS",
     "bound_plugins",
     "library_info",
     "plugin_kwargs",
+    "tsconfig_options",
+    "typecheck_validations",
 )
-load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path")
+load("//buck2:providers.bzl", "LibrarySet", "RolldownInfo", "label_id", "owned_path", "unique_artifact_map")
 load("//buck2:toolchain.bzl", "RolldownToolchainInfo", "rolldown_toolchain_dep")
-load("//starlark:core.bzl", "PLATFORMS", "bundle_spec", "library_spec", "test_platform")
+load("//starlark:core.bzl", "bundle_spec", "emit_options", "library_spec", "test_platform")
 
 def _libraries(ctx, infos, mode, raw):
     """Specs of every library in a link, using compiled ones unless `raw`."""
@@ -125,10 +128,10 @@ def rolldown_bundle(name, entry = None, entries = {}, plugins = [], force_raw = 
       entries: Output name to `rolldown_lib`, for several entries.
       plugins: `plugin(...)` uses that shape the output.
       force_raw: Whether to ignore precompiled libraries.
-      **kwargs: `platform` (`browser` or `node`), `mode` (`production` or `development`), `format`
-        (`esm`, `cjs`, `iife`), `target` (such as `es2020`), `define`, `minify`, `sourcemap`,
-        `single_file`, `strict_execution_order`, `static_files` (output path to file or
-        directory), and common attributes.
+      **kwargs: `platform` (`browser`, `node`, or `neutral`), `mode` (`production` or
+        `development`), `format` (`esm`, `cjs`, `iife`), `target` (such as `es2020`), `define`,
+        `minify`, `sourcemap`, `single_file`, `strict_execution_order`, `static_files` (output path
+        to file or directory), and common attributes.
     """
     _rolldown_bundle(
         name = name,
@@ -157,18 +160,26 @@ def _rolldown_test_impl(ctx):
     id = label_id(ctx.label)
     platform = test_platform(id, ctx.attrs.env, ctx.attrs.screenshot)
     deps = {dep.label: dep for dep in ctx.attrs.deps + ctx.attrs.associates}.values()
-    srcs = {owned_path(ctx, source): source for source in ctx.attrs.srcs}
+    srcs, error = unique_artifact_map(
+        id,
+        "srcs",
+        [(owned_path(ctx, source), source) for source in ctx.attrs.srcs],
+    )
+    if error:
+        fail(error)
+    tsconfig = tsconfig_options(ctx)
     library = library_spec(
         id = id,
         name = "",
         srcs = srcs,
         exports = {},
         deps = [dep[RolldownInfo] for dep in deps],
+        types = [package[RolldownInfo] for package in ctx.attrs.types],
         define = {},
-        tsconfig = json.decode(ctx.attrs.tsconfig),
+        tsconfig = emit_options(tsconfig),
         module_types = {},
         side_effects = None,
-        platforms = PLATFORMS,
+        platforms = [platform],
         # Apply `plugins` to the synthetic test library so transforms run on the test's own `srcs`.
         plugins = bound_plugins(ctx),
         bundle_imports = [],
@@ -178,7 +189,8 @@ def _rolldown_test_impl(ctx):
         "test%d" % index: struct(library = id, path = path)
         for index, path in enumerate([path for path in srcs if ".test." in path])
     }
-    info = library_info(ctx, library, deps)
+    info = library_info(ctx, library, deps, types = ctx.attrs.types)
+    associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates]
     # Terminal test bundles have no downstream consumers, so skip uploading them to remote cache.
     bundle = _run_bundle(
         ctx,
@@ -192,7 +204,7 @@ def _rolldown_test_impl(ctx):
             plugins = bound_plugins(ctx, prefix = "bundle_"),
             sourcemap = True,
             static_files = ctx.attrs.static_files,
-            associates = [associate[RolldownInfo].id for associate in ctx.attrs.associates],
+            associates = associates,
             allow_node_builtins = ctx.attrs.env != "browser",
         ),
         allow_cache_upload = False,
@@ -213,15 +225,16 @@ def _rolldown_test_impl(ctx):
     if ctx.attrs.screenshot:
         command.add("--screenshot")
     command.add(entries.keys())
+    validations = typecheck_validations(ctx, info, tsconfig, [platform], associates)
     return [
         DefaultInfo(default_output = bundle),
         RunInfo(args = command),
         ExternalRunnerTestInfo(type = "custom", command = [command]),
-    ]
+    ] + ([ValidationInfo(validations = validations)] if validations else [])
 
 _rolldown_test = rule(
     impl = _rolldown_test_impl,
-    attrs = PLUGIN_ATTRS | BUNDLE_PLUGIN_ATTRS | {
+    attrs = PLUGIN_ATTRS | BUNDLE_PLUGIN_ATTRS | TYPECHECK_ATTRS | {
         "srcs": attrs.list(attrs.source()),
         "deps": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
         "associates": attrs.list(attrs.dep(providers = [RolldownInfo]), default = []),
@@ -229,7 +242,6 @@ _rolldown_test = rule(
         "screenshot": attrs.bool(default = False),
         "static_files": attrs.dict(attrs.string(), attrs.source(allow_directory = True), default = {}),
         "mode": attrs.string(default = "development"),
-        "tsconfig": attrs.string(default = "{}"),
         "force_raw": attrs.bool(default = False),
         "_toolchain": rolldown_toolchain_dep(),
         "_dom": attrs.exec_dep(default = "//happy_dom:happy_dom"),
@@ -241,18 +253,17 @@ def rolldown_test(
         srcs,
         plugins = [],
         bundle_plugins = [],
-        tsconfig = {},
         force_raw = False,
         **kwargs):
     """Runs each `*.test.*` file in `srcs` after linking them into a test bundle.
 
     `plugins` transform the test's own `srcs` (like `rolldown_lib`); `bundle_plugins` attach to
     the test bundle link for virtual modules and output hooks (like `rolldown_bundle`).
+    `tsconfig`, `typecheck`, and `types` work as in `rolldown_lib`.
     """
     _rolldown_test(
         name = name,
         srcs = srcs,
-        tsconfig = json.encode(tsconfig),
         force_raw = force_raw or _force_raw(),
         **(plugin_kwargs(plugins) | plugin_kwargs(bundle_plugins, prefix = "bundle_") | kwargs)
     )

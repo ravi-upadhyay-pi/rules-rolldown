@@ -71,6 +71,7 @@ rust_library(
     )
     for name in [
         "check",
+        "compile",
         "npm",
         "parity",
         "plugins",

@@ -1,11 +1,24 @@
 {
   "direct": {
+    "@types/node": "@types/node@26.6.12",
     "@types/react": "@types/react@19.3.4",
     "@types/react-dom": "@types/react-dom@19.3.0",
     "react": "react@19.3.1",
     "react-dom": "react-dom@19.3.1"
   },
   "packages": {
+    "@types/node@26.6.12": {
+      "name": "@types/node",
+      "version": "26.6.12",
+      "integrity": "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==",
+      "sha256": "6f95258fb2191ed1bd8b5c4e5408e90493e21d33458e14223328612bb2dd7cc2",
+      "size_bytes": 480435,
+      "strip_prefix": "node",
+      "url": "https://registry.npmjs.org/@types/node/-/node-26.6.12.tgz",
+      "deps": {
+        "undici-types": "undici-types@8.9.0"
+      }
+    },
     "@types/react-dom@19.3.0": {
       "name": "@types/react-dom",
       "version": "19.3.0",
@@ -71,6 +84,16 @@
       "size_bytes": 10011,
       "strip_prefix": "package",
       "url": "https://registry.npmjs.org/scheduler/-/scheduler-0.28.0.tgz",
+      "deps": {}
+    },
+    "undici-types@8.9.0": {
+      "name": "undici-types",
+      "version": "8.9.0",
+      "integrity": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==",
+      "sha256": "3a587851ccbf1021b20eac8a38eb819d7e2a1ab77aa477cb24cae5473a3e78c6",
+      "size_bytes": 29764,
+      "strip_prefix": "package",
+      "url": "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
       "deps": {}
     }
   }

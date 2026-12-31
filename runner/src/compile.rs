@@ -4,11 +4,10 @@
 //! raw libraries, which keep it in memory during the link. Imports are never rewritten or
 //! followed, so both forms produce the same modules and upstream files are not needed.
 
-use crate::manifest::{
-    Library, Loader, Mode, TsConfig, extension, is_declaration, read_json, write_file,
-};
+use crate::manifest::{Library, Loader, Mode, extension, is_declaration, read_json, write_file};
 use crate::plugin::{Collected, LibraryPlugin, Module, Registry};
 use crate::plugins::library_plugins;
+use crate::tsconfig::{EmitOptions, Jsx};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use fast_glob::glob_match;
 use oxc_allocator::Allocator;
@@ -21,11 +20,12 @@ use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
-use oxc_transformer::{JsxRuntime, TransformOptions, Transformer};
+use oxc_transformer::{DecoratorOptions, JsxOptions, JsxRuntime, TransformOptions, Transformer};
 use oxc_transformer_plugins::{ReplaceGlobalDefines, ReplaceGlobalDefinesConfig};
 use rolldown_sourcemap::SourceMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
@@ -292,15 +292,15 @@ fn claim<'a>(plugins: &'a NamedPlugins, specifier: &str) -> Result<Option<Claim<
     Ok(None)
 }
 
-/// Strips types, lowers JSX, and applies `define`. Plain JavaScript is otherwise unchanged.
+/// Strips types and applies `tsconfig` and `define`. Without those, plain JavaScript is unchanged.
 pub fn compile_code(
-    tsconfig: &TsConfig,
+    tsconfig: &EmitOptions,
     define: &BTreeMap<String, String>,
     mode: Mode,
     module: &Module,
 ) -> Result<(String, Option<Box<SourceMap>>)> {
     let plain = matches!(extension(&module.path), "js" | "mjs" | "cjs");
-    if plain && define.is_empty() {
+    if plain && define.is_empty() && *tsconfig == EmitOptions::default() {
         return Ok((module.code.clone(), None));
     }
     let allocator = Allocator::default();
@@ -312,7 +312,7 @@ pub fn compile_code(
         .build(&program)
         .semantic
         .into_scoping();
-    let transformed = Transformer::new(&allocator, path, &transform_options(tsconfig, mode))
+    let transformed = Transformer::new(&allocator, path, &transform_options(tsconfig, mode)?)
         .build_with_scoping(scoping, &mut program);
     if transformed.diagnostics.iter().next().is_some() {
         bail!(render(transformed.diagnostics, &module.code));
@@ -330,18 +330,40 @@ pub fn compile_code(
     Ok((output.code, output.map.map(|map| Box::new(map.into_owned()))))
 }
 
-fn transform_options(tsconfig: &TsConfig, mode: Mode) -> TransformOptions {
-    let mut options = TransformOptions::default();
-    options.jsx.development = mode == Mode::Development;
-    options.jsx.import_source = tsconfig.jsx_import_source.clone();
-    if tsconfig.jsx_factory.is_some() {
-        options.jsx.runtime = JsxRuntime::Classic;
-        options.jsx.development = false;
-        options.jsx.pragma = tsconfig.jsx_factory.clone();
-        options.jsx.pragma_frag = tsconfig.jsx_fragment_factory.clone();
+fn transform_options(tsconfig: &EmitOptions, mode: Mode) -> Result<TransformOptions> {
+    let target = tsconfig.target.as_deref().unwrap_or("esnext");
+    let mut options = TransformOptions::from_target(target)
+        .map_err(|error| anyhow!("invalid `target`: {error}"))?;
+    options.jsx = match tsconfig.jsx {
+        Jsx::Preserve => JsxOptions::disable(),
+        Jsx::React => JsxOptions {
+            runtime: JsxRuntime::Classic,
+            pragma: tsconfig.jsx_factory.clone(),
+            pragma_frag: tsconfig.jsx_fragment_factory.clone(),
+            ..JsxOptions::enable()
+        },
+        Jsx::ReactJsx | Jsx::ReactJsxdev => JsxOptions {
+            development: mode == Mode::Development || tsconfig.jsx == Jsx::ReactJsxdev,
+            import_source: tsconfig.jsx_import_source.clone(),
+            ..JsxOptions::enable()
+        },
+    };
+    // Unused imports are dropped with the types, so name the ones that JSX uses.
+    if let Some(factory) = &tsconfig.jsx_factory {
+        options.typescript.jsx_pragma = Cow::Owned(factory.clone());
     }
-    options.decorator.legacy = tsconfig.experimental_decorators;
-    options
+    if let Some(factory) = &tsconfig.jsx_fragment_factory {
+        options.typescript.jsx_pragma_frag = Cow::Owned(factory.clone());
+    }
+    options.typescript.only_remove_type_imports = tsconfig.verbatim_module_syntax;
+    options.typescript.remove_class_fields_without_initializer = !tsconfig.defines_class_fields();
+    options.assumptions.set_public_class_fields = !tsconfig.defines_class_fields();
+    options.decorator = DecoratorOptions {
+        legacy: tsconfig.experimental_decorators,
+        emit_decorator_metadata: tsconfig.emit_decorator_metadata,
+        strict_null_checks: tsconfig.is_strict(),
+    };
+    Ok(options)
 }
 
 fn parse<'a>(allocator: &'a Allocator, path: &str, code: &'a str) -> Result<Program<'a>> {

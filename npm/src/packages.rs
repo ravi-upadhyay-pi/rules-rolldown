@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -53,16 +53,14 @@ impl Packages {
 
     /// Keys of everything `key` depends on, without `key` itself.
     pub fn transitive(&self, key: &str) -> Vec<&str> {
-        let mut found: Vec<&str> = Vec::new();
+        let mut found = BTreeSet::new();
         let mut pending: Vec<&str> = self.packages[key].deps.values().map(String::as_str).collect();
         while let Some(dep) = pending.pop() {
-            if dep != key && !found.contains(&dep) {
-                found.push(dep);
+            if dep != key && found.insert(dep) {
                 pending.extend(self.packages[dep].deps.values().map(String::as_str));
             }
         }
-        found.sort_unstable();
-        found
+        found.into_iter().collect()
     }
 }
 

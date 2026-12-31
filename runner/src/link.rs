@@ -7,13 +7,12 @@
 
 use crate::compile::{Compiled, CompiledModule, Content, compile_code, load_or_compile};
 use crate::css::{self, CssHost};
-use crate::manifest::{
-    Bundle, Entry, Format, Library, Loader, Mode, Platform, TsConfig, write_file,
-};
+use crate::manifest::{Bundle, Entry, Format, Library, Loader, Mode, Platform, write_file};
 use crate::npm::{NpmModule, NpmResolver, NpmTarget};
 use crate::plugin::{Collected, Module, Registry};
 use crate::plugins::{VIRTUAL, bundle_plugins};
 use crate::resolve::{Graph, Node, Target};
+use crate::tsconfig::{EmitOptions, Jsx};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use arcstr::ArcStr;
 use base64::Engine;
@@ -139,6 +138,7 @@ fn options(root: &Path, bundle: &Bundle, input: Vec<InputItem>) -> BundlerOption
         platform: Some(match bundle.platform {
             Platform::Browser => rolldown::Platform::Browser,
             Platform::Node => rolldown::Platform::Node,
+            Platform::Neutral => rolldown::Platform::Neutral,
         }),
         format: Some(format),
         entry_filenames: Some(format!("[name].{extension}").into()),
@@ -150,6 +150,8 @@ fn options(root: &Path, bundle: &Bundle, input: Vec<InputItem>) -> BundlerOption
         sourcemap: bundle.sourcemap.then_some(SourceMapType::File),
         tsconfig: Some(rolldown::TsConfig::Auto(false)),
         transform: Some(BundlerTransformOptions {
+            // Compiling already lowered all JSX except what a library asked to preserve.
+            jsx: Some(Either::Left("preserve".into())),
             target: (!bundle.target.is_empty()).then(|| Either::Left(bundle.target.clone())),
             ..Default::default()
         }),
@@ -209,7 +211,8 @@ impl Host {
             Graph::new(bundle.libraries.clone(), bundle.packages.clone(), &bundle.associates)?;
         for library in &graph.libraries {
             ensure!(
-                library.platforms.contains(&bundle.platform),
+                library.platforms.contains(&bundle.platform)
+                    || library.platforms.contains(&Platform::Neutral),
                 "{} does not support platform {:?}, required by {}",
                 library.id,
                 bundle.platform,
@@ -221,7 +224,13 @@ impl Host {
         let packages = graph.packages.iter().enumerate();
         let packages =
             packages.map(|(index, package)| (root.join(&package.directory), index)).collect();
-        let npm = NpmResolver::new(root, &graph.packages, bundle.platform, bundle.mode);
+        let npm = NpmResolver::new(
+            root,
+            &graph.packages,
+            bundle.platform,
+            bundle.mode,
+            bundle.allow_node_builtins,
+        );
         Ok(Host {
             root: root.to_path_buf(),
             graph,
@@ -305,7 +314,7 @@ impl Host {
         if is_nodejs_builtin_module(specifier) {
             ensure!(
                 self.platform == Platform::Node || self.allow_node_builtins,
-                "{}: {path} imports `{specifier}`, which browsers do not have",
+                "{}: {path} imports `{specifier}`, which only exists in Node",
                 library.id
             );
             return Ok(Some(external(specifier)));
@@ -333,11 +342,13 @@ impl Host {
         specifier: &str,
         is_require: bool,
     ) -> Result<Option<HookResolveIdOutput>> {
-        if self.platform == Platform::Node && is_nodejs_builtin_module(specifier) {
+        if (self.platform == Platform::Node || self.allow_node_builtins)
+            && is_nodejs_builtin_module(specifier)
+        {
             return Ok(Some(external(specifier)));
         }
         let directory = Path::new(id).parent().context("module without a directory")?;
-        if let Some(target) = self.npm.resolve_from(directory, specifier, is_require)? {
+        if let Some(target) = self.npm.resolve_from(importer, directory, specifier, is_require)? {
             return Ok(Some(npm_output(target)));
         }
         match self.graph.resolve_name(Node::Package(importer), specifier)? {
@@ -380,6 +391,18 @@ impl Host {
                 self.loaded_packages.lock().unwrap_or_else(PoisonError::into_inner).insert(package);
                 Ok(Some(Cow::Owned(read_package_module(id, self.mode)?)))
             }
+        }
+    }
+
+    /// Only libraries that preserve JSX still have some after compiling.
+    fn code_type(&self, id: &str) -> ModuleType {
+        match self.owner(id) {
+            Some(Owner::Library(library, _))
+                if self.graph.libraries[library].tsconfig.jsx == Jsx::Preserve =>
+            {
+                ModuleType::Jsx
+            }
+            _ => ModuleType::Js,
         }
     }
 
@@ -456,7 +479,7 @@ fn read_package_module(path: &str, mode: Mode) -> Result<CompiledModule> {
     let (code, map) = match loader {
         Loader::Code => {
             let module = Module { path: path.to_string(), code };
-            compile_code(&TsConfig::default(), &BTreeMap::new(), mode, &module)?
+            compile_code(&EmitOptions::default(), &BTreeMap::new(), mode, &module)?
         }
         _ => (code, None),
     };
@@ -486,7 +509,11 @@ fn external(specifier: &str) -> HookResolveIdOutput {
 
 fn npm_output(target: NpmTarget) -> HookResolveIdOutput {
     let NpmTarget::Module(NpmModule { path, package_json, side_effects: declared }) = target else {
-        return HookResolveIdOutput::from_id(IGNORED);
+        return match target {
+            NpmTarget::Ignored => HookResolveIdOutput::from_id(IGNORED),
+            NpmTarget::Builtin(name) => external(&name),
+            NpmTarget::Module(_) => unreachable!(),
+        };
     };
     let path = path.to_string_lossy();
     let declared = if path.ends_with(".css") { Some(true) } else { declared };
@@ -581,7 +608,7 @@ impl Plugin for Host {
         };
         let (code, module_type, map) = match (&module.content, module.loader) {
             (Content::Text(code, map), Loader::Code) => {
-                (code.clone(), ModuleType::Js, map.as_deref().cloned())
+                (code.clone(), self.code_type(args.id), map.as_deref().cloned())
             }
             (Content::Text(code, _), Loader::Json) => (code.clone(), ModuleType::Json, None),
             (Content::Text(..), Loader::Css) if args.id.ends_with(".module.css") => {

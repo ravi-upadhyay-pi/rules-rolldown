@@ -10,6 +10,7 @@ load(
     "rolldown_npm_lib",
     "rolldown_test",
     "rolldown_toolchain",
+    "tsconfig",
 )
 load("//buck2:rust_deps.bzl", "rust_deps")
 load(":npm_lock.json", lock = "value")
@@ -26,7 +27,7 @@ npm_lock_test(
 rolldown_lib(
     name = "main",
     srcs = ["app/main.tsx"],
-    typecheck = True,
+    platforms = ["browser"],
     types = [":@types/react-dom"],
     deps = [
         ":ui",
@@ -51,7 +52,6 @@ rolldown_lib(
     module_name = "@app/ui",
     plugins = [plugin("messages")],
     prebundle = True,
-    typecheck = True,
     types = [":@types/react"],
     deps = [
         ":greeting",
@@ -106,12 +106,25 @@ rolldown_cli(
     deps = ["//:plugin_sdk"] + _PLUGIN_DEPS,
 )
 
+# Options of every target that does not set its own.
+tsconfig(
+    name = "tsconfig",
+    no_unchecked_indexed_access = True,
+)
+
 # Repo-level toolchain wired in `.buckconfig` so all targets use `:cli` without per-target `cli =`.
 rolldown_toolchain(
     name = "toolchain",
+    default_tsconfig = ":tsconfig",
     runner = ":cli",
     visibility = ["PUBLIC"],
 )
+
+_TEST_TYPES = [
+    ":@types/node",
+    ":@types/react",
+    ":@types/react-dom",
+]
 
 [
     rolldown_test(
@@ -120,6 +133,7 @@ rolldown_toolchain(
         associates = [":ui"],
         bundle_plugins = [plugin("messages")],
         force_raw = force_raw,
+        types = _TEST_TYPES,
         deps = [
             ":react",
             ":react-dom",
@@ -137,6 +151,7 @@ rolldown_test(
     bundle_plugins = [plugin("messages")],
     env = "node",
     mode = "production",
+    types = _TEST_TYPES,
     deps = [
         ":ui",
         ":react",
@@ -151,6 +166,7 @@ rolldown_test(
     bundle_plugins = [plugin("messages")],
     env = "browser",
     screenshot = True,
+    types = _TEST_TYPES,
     deps = [
         ":ui",
         ":react",
@@ -186,6 +202,7 @@ rolldown_test(
         "messages",
         inputs = {"translations": "ui/spanish.json"},
     )],
+    types = _TEST_TYPES,
     deps = [
         ":ui",
         ":react",

@@ -19,5 +19,7 @@ rolldown_test(
     name = "download_test",
     srcs = ["download.test.ts"],
     env = "node",
+    # `scheduler` has no types.
+    typecheck = False,
     deps = [":scheduler"],
 )

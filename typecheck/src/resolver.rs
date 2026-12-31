@@ -1,8 +1,10 @@
 //! Resolves imports for the compiler: names through the [`Graph`], files by TypeScript's own rules.
 
-use crate::files::{ASSETS, directory_owner, owner, package_path, source_path};
+use crate::files::{
+    asset_declaration, declared_asset, directory_owner, owner, package_path, source_path,
+};
 use library_graph::manifest::{Library, NpmPackage, is_declaration};
-use library_graph::resolve::{Graph, Node, Target, is_relative};
+use library_graph::resolve::{Graph, Node, Target, cell, is_relative, is_safe_package_subpath};
 use std::collections::{HashSet, VecDeque};
 use std::iter;
 use std::sync::Arc;
@@ -31,13 +33,17 @@ impl GraphResolver {
     fn resolve_name(&self, importer: Node, name: &str, mode: ResolutionMode) -> Resolved {
         let mut tried_package = None;
         let implementation = match self.graph.resolve_name(importer, name) {
-            Ok(Some(Target::File { path, .. })) => {
+            Ok(Some(Target::File { library, path })) => {
+                let path = asset_declaration(&path, self.graph.libraries[library].loader(&path))
+                    .unwrap_or(path);
                 // Use a root virtual file as the caller so `DefaultResolver` resolves the exact
                 // `/src/...` path without triggering package lookup.
-                return self
-                    .files
-                    .resolve_module_name(&source_path(&path), ASSETS, mode, None)
-                    .map(clear_ts_extension);
+                return self.files.resolve_module_name(
+                    &source_path(&path),
+                    "/index.ts",
+                    mode,
+                    None,
+                );
             }
             Ok(Some(Target::Package { package, subpath })) => {
                 tried_package = Some(package);
@@ -50,15 +56,24 @@ impl GraphResolver {
         if is_typed(&implementation.0) {
             return Ok(implementation);
         }
-        let (_, subpath) = parse_package_name(name);
+        let (package_name, subpath) = parse_package_name(name);
         let subpath = if subpath.is_empty() { ".".into() } else { format!("./{subpath}") };
-        for package in self.types_packages(importer, name, tried_package.is_some()) {
-            if Some(package) == tried_package {
-                continue;
+        let mut lookup_names = vec![name];
+        if let Some(package) = tried_package {
+            let real_name = self.graph.packages[package].name.as_str();
+            if real_name != package_name {
+                lookup_names.push(real_name);
             }
-            let types = self.resolve_package(package, &subpath, mode)?;
-            if is_typed(&types.0) {
-                return Ok(types);
+        }
+        for lookup_name in lookup_names {
+            for package in self.types_packages(importer, lookup_name, tried_package.is_some()) {
+                if Some(package) == tried_package {
+                    continue;
+                }
+                let types = self.resolve_package(package, &subpath, mode)?;
+                if is_typed(&types.0) {
+                    return Ok(types);
+                }
             }
         }
         Ok(implementation)
@@ -68,9 +83,10 @@ impl GraphResolver {
     fn resolve_package(&self, package: usize, subpath: &str, mode: ResolutionMode) -> Resolved {
         let path = package_path(&self.graph, package);
         let NpmPackage { name, exports, .. } = &self.graph.packages[package];
-        let (specifier, rewritten) = match exports.get(subpath) {
-            Some(file) => (format!("{path}/{file}"), true),
-            None => (format!("{name}{}", &subpath[1..]), false),
+        let specifier = match exports.get(subpath) {
+            Some(file) if !is_safe_package_subpath(file) => return Ok(unresolved_module()),
+            Some(file) => format!("{path}/{file}"),
+            None => format!("{name}{}", &subpath[1..]),
         };
         // Anchor inside `/npm/<n>/node_modules/<name>/package.json` so tsrs applies that
         // package's own `exports` and `types` fields in isolation.
@@ -81,7 +97,7 @@ impl GraphResolver {
         {
             return Ok(unresolved_module());
         }
-        Ok(if rewritten { clear_ts_extension(resolved) } else { resolved })
+        Ok(resolved)
     }
 
     /// Candidate packages that may declare types for `name` from `importer`, in priority order:
@@ -185,19 +201,7 @@ impl GraphResolver {
 
     /// Whether `importer` may reach `resolved_file` through a relative or package-local import.
     fn can_import(&self, importer: Node, resolved_file: &str) -> bool {
-        match (importer, owner(&self.graph, resolved_file)) {
-            (Node::Library(library), Some(Node::Library(target))) if target == library => true,
-            (Node::Library(library), Some(Node::Library(target))) => {
-                let target = &self.graph.libraries[target];
-                let Some(logical_path) = resolved_file.strip_prefix("/src/") else {
-                    return false;
-                };
-                self.graph.libraries[library].deps.values().any(|id| *id == target.id)
-                    && is_public_file(target, logical_path)
-            }
-            (Node::Package(package), Some(Node::Package(target))) => target == package,
-            _ => false,
-        }
+        can_import(&self.graph, importer, resolved_file)
     }
 
     fn resolve_for(
@@ -205,6 +209,7 @@ impl GraphResolver {
         importer: Option<Node>,
         name: &str,
         mode: ResolutionMode,
+        containing_file: Option<&str>,
         within: impl FnOnce() -> Resolved,
     ) -> Resolved {
         let Some(importer) = importer else {
@@ -214,6 +219,22 @@ impl GraphResolver {
             if !is_relative(name) {
                 return Ok(unresolved_module());
             }
+            // Overridden code extensions (such as `.js` with `Loader::Text`) are never probed as
+            // `.d.js.ts` by `DefaultResolver`, so redirect them to their virtual declaration.
+            if let Node::Library(library) = importer
+                && let Some(from) = containing_file.and_then(|file| file.strip_prefix("/src/"))
+                && let Ok(Some(Target::File { library: target, path })) =
+                    self.graph.resolve(library, from, name)
+                && let Some(declaration) =
+                    asset_declaration(&path, self.graph.libraries[target].loader(&path))
+            {
+                return self.files.resolve_module_name(
+                    &source_path(&declaration),
+                    "/index.ts",
+                    mode,
+                    None,
+                );
+            }
             let resolved = within()?;
             if resolved.0.is_resolved() && !self.can_import(importer, resolved.0.resolved_file_name)
             {
@@ -221,11 +242,13 @@ impl GraphResolver {
             }
             return Ok(resolved);
         }
-        // A package's own files come first: `#imports` and its name.
-        if let Node::Package(_) = importer
+        // A package's own files come first: `#imports` (including declared deps) and its name.
+        if let Node::Package(package) = importer
             && let Ok(found) = within()
             && found.0.is_resolved()
-            && self.can_import(importer, found.0.resolved_file_name)
+            && (self.can_import(importer, found.0.resolved_file_name)
+                || (name.starts_with('#')
+                    && is_declared_package_dep(&self.graph, package, found.0.resolved_file_name)))
         {
             return Ok(found);
         }
@@ -233,11 +256,43 @@ impl GraphResolver {
     }
 }
 
-/// Whether `logical_path` is publicly exported by `target`, directly or as the sibling
-/// declaration file of a publicly exported JavaScript source.
-fn is_public_file(target: &Library, logical_path: &str) -> bool {
+fn is_declared_package_dep(graph: &Graph, package: usize, resolved_file: &str) -> bool {
+    let Some(Node::Package(target)) = owner(graph, resolved_file) else {
+        return false;
+    };
+    let target_id = &graph.packages[target].id;
+    graph.packages[package].deps.values().any(|id| id == target_id)
+}
+
+/// Whether `importer` may reach `resolved_file` through a relative, path-reference, or
+/// package-local lookup.
+pub(crate) fn can_import(graph: &Graph, importer: Node, resolved_file: &str) -> bool {
+    match (importer, owner(graph, resolved_file)) {
+        (Node::Library(library), Some(Node::Library(target))) if target == library => true,
+        (Node::Library(library), Some(Node::Library(target))) => {
+            let is_associate = graph.is_associate(target);
+            let importer = &graph.libraries[library];
+            let target = &graph.libraries[target];
+            let Some(logical_path) = resolved_file.strip_prefix("/src/") else {
+                return false;
+            };
+            cell(&importer.id) == cell(&target.id)
+                && importer.deps.values().any(|id| *id == target.id)
+                && (is_associate || is_public_file(target, logical_path))
+        }
+        (Node::Package(package), Some(Node::Package(target))) => target == package,
+        _ => false,
+    }
+}
+
+/// Whether `logical_path` is publicly exported by `target`, directly or as the declaration file of
+/// a publicly exported asset or JavaScript source.
+pub(crate) fn is_public_file(target: &Library, logical_path: &str) -> bool {
     if target.is_public(logical_path) {
         return true;
+    }
+    if let Some(asset) = declared_asset(logical_path) {
+        return target.srcs.contains_key(&asset) && target.is_public(&asset);
     }
     if !is_declaration(logical_path) {
         return false;
@@ -261,20 +316,6 @@ fn unresolved_module() -> (P<ResolvedModule>, Vec<DiagAndArgs>) {
     (P::new(ResolvedModule::default()), Vec::new())
 }
 
-/// Clears `resolved_using_ts_extension` after rewriting a bare specifier to a virtual file path,
-/// so `allowImportingTsExtensions: false` and `rewriteRelativeImportExtensions: true` see a bare
-/// import rather than a user-written `.ts` extension.
-fn clear_ts_extension(
-    (module, diagnostics): (P<ResolvedModule>, Vec<DiagAndArgs>),
-) -> (P<ResolvedModule>, Vec<DiagAndArgs>) {
-    if !module.resolved_using_ts_extension {
-        return (module, diagnostics);
-    }
-    let mut cleared = (*module).clone();
-    cleared.resolved_using_ts_extension = false;
-    (P::new(cleared), diagnostics)
-}
-
 /// Whether a resolved module carries TypeScript types rather than plain JavaScript.
 fn is_typed(module: &ResolvedModule) -> bool {
     [".ts", ".tsx", ".mts", ".cts", ".d.ts", ".d.mts", ".d.cts", ".json"]
@@ -289,9 +330,13 @@ impl Resolver for GraphResolver {
         mode: ResolutionMode,
         project: Option<&dyn ResolvedProjectReference>,
     ) -> Resolved {
-        self.resolve_for(owner(&self.graph, containing_file), name, mode, || {
-            self.files.resolve_module_name(name, containing_file, mode, project)
-        })
+        self.resolve_for(
+            owner(&self.graph, containing_file),
+            name,
+            mode,
+            Some(containing_file),
+            || self.files.resolve_module_name(name, containing_file, mode, project),
+        )
     }
 
     fn resolve_module_name_from_directory(
@@ -302,9 +347,13 @@ impl Resolver for GraphResolver {
     ) -> Resolved {
         // Multi-library `/src/...` directories cannot be attributed to one library, so `None`
         // falls back to `DefaultResolver` in that case.
-        self.resolve_for(directory_owner(&self.graph, containing_directory), name, mode, || {
-            self.files.resolve_module_name_from_directory(name, containing_directory, mode)
-        })
+        self.resolve_for(
+            directory_owner(&self.graph, containing_directory),
+            name,
+            mode,
+            None,
+            || self.files.resolve_module_name_from_directory(name, containing_directory, mode),
+        )
     }
 
     fn resolve_type_reference_directive(

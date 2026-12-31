@@ -1,8 +1,12 @@
 """Buck2 toolchain for resolving the Rolldown runner, type checker, and Node.js runtime across a repository."""
 
+load("//buck2:providers.bzl", "TsConfigInfo")
+
 RolldownToolchainInfo = provider(
-    doc = "Resolved Rolldown runner, type checker, and Node.js runtime for Buck2 actions and tests.",
+    doc = "Resolved Rolldown runner, type checker, Node.js runtime, and defaults for libraries and tests.",
     fields = [
+        "default_tsconfig",
+        "default_typecheck",
         "node",
         "runner",
         "typechecker",
@@ -47,9 +51,12 @@ def _resolve_node(dep_attr, path_attr):
     fail("rolldown_toolchain: one of `node` or `node_path` must be set")
 
 def _rolldown_toolchain_impl(ctx):
+    default_tsconfig = ctx.attrs.default_tsconfig
     return [
         DefaultInfo(),
         RolldownToolchainInfo(
+            default_tsconfig = default_tsconfig[TsConfigInfo] if default_tsconfig else None,
+            default_typecheck = ctx.attrs.default_typecheck,
             node = _resolve_node(ctx.attrs.node, ctx.attrs.node_path),
             runner = ctx.attrs.runner[RunInfo],
             typechecker = ctx.attrs.typechecker[RunInfo],
@@ -60,11 +67,13 @@ _rolldown_toolchain = rule(
     doc = "Declares the Rolldown runner, type checker, and Node.js runtime used by rules in a workspace.",
     impl = _rolldown_toolchain_impl,
     attrs = {
+        "default_tsconfig": attrs.option(attrs.dep(providers = [TsConfigInfo]), default = None),
+        "default_typecheck": attrs.bool(default = True),
         "node": attrs.option(attrs.exec_dep(providers = [RunInfo]), default = None),
         "node_path": attrs.string(default = ""),
         "runner": attrs.exec_dep(providers = [RunInfo]),
         # Default to the embedded type checker so custom plugin toolchains inherit it automatically.
-        # Buck2 builds exec deps lazily: the type checker only compiles when a library enables it.
+        # Buck2 builds exec deps lazily: the type checker only compiles when something is checked.
         "typechecker": attrs.exec_dep(
             providers = [RunInfo],
             default = "//typecheck:rolldown-typecheck",
@@ -74,7 +83,11 @@ _rolldown_toolchain = rule(
 )
 
 def rolldown_toolchain(name, runner, node = None, node_path = None, **kwargs):
-    """Declares a Rolldown toolchain, falling back to `[rolldown] node` when neither node arg is set."""
+    """Declares a Rolldown toolchain, falling back to `[rolldown] node` when neither node arg is set.
+
+    `default_tsconfig` and `default_typecheck` (true unless set) apply to libraries and tests that
+    do not set `tsconfig` or `typecheck` themselves.
+    """
     if node != None and node_path != None:
         fail("rolldown_toolchain: specify at most one of `node` and `node_path`")
     if node != None:

@@ -10,7 +10,7 @@ mod plugins;
 mod serve;
 pub mod test_runner;
 
-pub use library_graph::{manifest, resolve};
+pub use library_graph::{manifest, resolve, tsconfig};
 pub use rolldown_plugin_api as plugin;
 
 use crate::manifest::{Bundle, CheckSpec, Library, Mode, VALIDATION_PASSED, read_json, write_file};

@@ -1,0 +1,51 @@
+"""Load-time tests for `//buck2:providers.bzl` and `//buck2:library.bzl` helpers."""
+
+load("//buck2:library.bzl", "library_source_paths", "unique_surfaces")
+load("//buck2:providers.bzl", "owned_path", "unique_artifact_map")
+load(":assert_eq.bzl", "assert_eq")
+
+def check_provider_helpers():
+    """Runs every test in this file."""
+    _owned_path_scopes_by_cell_and_package()
+    _unique_artifact_map_rejects_duplicate_paths()
+    _library_source_paths_requires_matching_srcs_artifact()
+    _dep_surfaces_dedupes_alias_labels_by_id()
+
+def _owned_path_scopes_by_cell_and_package():
+    artifact = struct(short_path = "button.tsx")
+    cell_a = struct(label = struct(cell = "cell_a", package = "ui"))
+    cell_b = struct(label = struct(cell = "cell_b", package = "ui"))
+    root_pkg = struct(label = struct(cell = "cell_a", package = ""))
+    assert_eq("cell_a/ui/button.tsx", owned_path(cell_a, artifact))
+    assert_eq("cell_b/ui/button.tsx", owned_path(cell_b, artifact))
+    assert_eq("cell_a/button.tsx", owned_path(root_pkg, artifact))
+
+def _unique_artifact_map_rejects_duplicate_paths():
+    mapped, error = unique_artifact_map("//pkg:a", "srcs", [("a.ts", "f1"), ("b.ts", "f2")])
+    assert_eq(None, error)
+    assert_eq({"a.ts": "f1", "b.ts": "f2"}, mapped)
+    dup, dup_error = unique_artifact_map("//pkg:a", "typings", [("a.d.ts", "f1"), ("a.d.ts", "f2")])
+    assert_eq(None, dup)
+    assert_eq("//pkg:a: duplicate `typings` path \"a.d.ts\"", dup_error)
+
+def _library_source_paths_requires_matching_srcs_artifact():
+    src = struct(id = "src", short_path = "a.ts")
+    other = struct(id = "gen", short_path = "a.ts")
+    srcs = {"pkg/a.ts": src}
+    paths, error = library_source_paths("//pkg:a", "exports", srcs, [("pkg/a.ts", src)])
+    assert_eq(None, error)
+    assert_eq(["pkg/a.ts"], paths)
+    missing, missing_error = library_source_paths("//pkg:a", "exports", srcs, [("pkg/b.ts", src)])
+    assert_eq(None, missing)
+    assert_eq("//pkg:a: `exports` lists \"pkg/b.ts\", which is not in `srcs`", missing_error)
+    mismatch, mismatch_error = library_source_paths("//pkg:a", "side_effects", srcs, [("pkg/a.ts", other)])
+    assert_eq(None, mismatch)
+    assert_eq("//pkg:a: `side_effects` artifact for \"pkg/a.ts\" does not match the artifact in `srcs`", mismatch_error)
+
+def _dep_surfaces_dedupes_alias_labels_by_id():
+    surface_a = {"id": "//ui:ui", "name": "@app/ui"}
+    surface_b = {"id": "//util:util", "name": ""}
+    assert_eq(
+        [surface_a, surface_b],
+        unique_surfaces([("//ui:ui", surface_a), ("//ui:ui", surface_a), ("//util:util", surface_b)]),
+    )

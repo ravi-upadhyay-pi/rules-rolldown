@@ -5,14 +5,39 @@ load("//buck2:providers.bzl", "LibrarySet", "NpmPackageInfo", "RolldownInfo", "l
 load("//starlark:core.bzl", "npm_spec", _dep_ids = "dep_ids")
 load("//starlark:npm.bzl", "npm_transitive")
 
+def npm_directory_files(owner, package_json_path, package_json, srcs):
+    """Maps checked-in package files relative to `package_json`, rejecting bad prefixes or collisions."""
+    if package_json_path != "package.json" and not package_json_path.endswith("/package.json"):
+        return None, "%s: `package_json` must be named `package.json`, got %r" % (owner, package_json_path)
+    root = package_json_path.removesuffix("package.json")
+    files = {"package.json": package_json}
+    seen = {}
+    for path, artifact in srcs:
+        if root and not path.startswith(root):
+            return None, "%s: source %r is outside package directory %r" % (owner, path, root)
+        relative = path.removeprefix(root)
+        if relative in seen:
+            return None, "%s: duplicate package file %r" % (owner, relative)
+        if relative == "package.json":
+            if artifact != package_json:
+                return None, "%s: source %r collides with `package_json`" % (owner, path)
+            seen[relative] = True
+            continue
+        seen[relative] = True
+        files[relative] = artifact
+    return files, None
+
 def _rolldown_npm_lib_impl(ctx):
-    root = ctx.attrs.package_json.short_path.removesuffix("package.json")
-    files = {source.short_path.removeprefix(root): source for source in ctx.attrs.srcs}
-    package = ctx.actions.symlinked_dir(
-        "package",
-        files | {"package.json": ctx.attrs.package_json},
-    )
     id = label_id(ctx.label)
+    files, error = npm_directory_files(
+        id,
+        ctx.attrs.package_json.short_path,
+        ctx.attrs.package_json,
+        [(source.short_path, source) for source in ctx.attrs.srcs],
+    )
+    if error:
+        fail(error)
+    package = ctx.actions.copied_dir("package", files)
     spec = npm_spec(
         id = id,
         name = ctx.attrs.package_name or ctx.label.name,
@@ -122,7 +147,19 @@ def rolldown_npm_lib(
     if error:
         fail("%s: %s" % (name, error))
     if not src:
-        _npm_directory(name = name, deps = deps, visibility = visibility, **kwargs)
+        _npm_directory(
+            name = name + _PACKAGE,
+            package_name = kwargs.pop("package_name", name),
+            deps = deps,
+            visibility = visibility,
+            **kwargs
+        )
+        # Alias the public target to `_package` so `package_label` matches its physical id.
+        native.alias(
+            name = name,
+            actual = ":" + name + _PACKAGE,
+            visibility = visibility,
+        )
         return
     dep_labels = {import_name: package_label(dep) for import_name, dep in dict(deps).items()}
     _npm_package(
