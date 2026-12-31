@@ -1,20 +1,35 @@
-"""Load-time tests for the label and argument helpers in `//buck2:npm.bzl`."""
+"""Load-time tests for the label and argument helpers in `//weld:npm.bzl`."""
 
-load("//buck2:npm.bzl", "dep_id", "npm_directory_files", "package_label", "validate_npm_lib")
+load("//weld:npm.bzl", "dep_id", "npm_directory_files", "npm_target_name", "package_label", "validate_npm_lib")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_npm_helpers():
     """Runs every test in this file."""
     _dep_id_matches_label_id()
+    _npm_target_name_sanitizes_slashes()
     _package_label_expands_short_labels()
     _validate_npm_lib_rejects_mixed_arguments()
     _npm_directory_files_rejects_bad_prefixes_and_collisions()
 
 def _dep_id_matches_label_id():
+    root_owner = "//npm/a:a_package"
+    assert_eq(dep_id(root_owner, "//npm/b:b_package"), "//npm/b:b_package")
+    assert_eq(dep_id(root_owner, "@other//npm/b:b_package"), "@other//npm/b:b_package")
+    assert_eq(dep_id(root_owner, "other//npm/b:b_package"), "@other//npm/b:b_package")
     owner = "app//npm/a:a_package"
     assert_eq(dep_id(owner, "//npm/b:b_package"), "app//npm/b:b_package")
     assert_eq(dep_id(owner, "other//npm/b:b_package"), "other//npm/b:b_package")
     assert_eq(dep_id(owner, "@other//npm/b:b_package"), "other//npm/b:b_package")
+    at_owner = "@app//npm/a:a_package"
+    assert_eq(dep_id(at_owner, "//npm/b:b_package"), "@app//npm/b:b_package")
+    assert_eq(dep_id(at_owner, "@other//npm/b:b_package"), "@other//npm/b:b_package")
+    assert_eq(dep_id(at_owner, "other//npm/b:b_package"), "@other//npm/b:b_package")
+
+def _npm_target_name_sanitizes_slashes():
+    assert_eq(npm_target_name("react"), "react")
+    assert_eq(npm_target_name("@types/node"), "@types__node")
+    assert_eq(npm_target_name("@types/node@26.6.12"), "@types__node@26.6.12")
+    assert_eq(npm_target_name("registry/clock-1.2.0.tgz"), "registry__clock-1.2.0.tgz")
 
 def _package_label_expands_short_labels():
     assert_eq(package_label("//npm/b/1.0.0:b"), "//npm/b/1.0.0:b_package")

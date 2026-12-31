@@ -1,4 +1,4 @@
-//! Runner behind the `rules-rolldown` Buck2 rules.
+//! Runner behind the `rules-rolldown` Weld rules.
 
 pub mod check;
 pub mod compile;

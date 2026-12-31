@@ -1,3 +1,4 @@
-/buck-out/
+weld-out/
+.weld.local
 *.swp
 .DS_Store

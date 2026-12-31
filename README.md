@@ -1,6 +1,6 @@
 # rules-rolldown
 
-Buck2 rules that bundle TypeScript, JavaScript, CSS, and npm packages with
+Weld rules that bundle TypeScript, JavaScript, CSS, and npm packages with
 [Rolldown](https://rolldown.rs) and [Oxc](https://oxc.rs). There is no `node_modules` directory, and
 nothing in the build runs Node unless a plugin of yours does.
 
@@ -168,8 +168,8 @@ A `rolldown_bundle` for browsers comes with two servers. Run them from the proje
 
 | Target | What it serves |
 |---|---|
-| `buck2 run //:app_dev` | The bundle as it was built. It uses prebundled libraries and never changes. |
-| `buck2 run //:app_dev_watch` | The bundle from sources. It links again after an edit, doing only the work that the edit needs, and updates open pages. |
+| `weld run //:app_dev` | The bundle as it was built. It uses prebundled libraries and never changes. |
+| `weld run //:app_dev_watch` | The bundle from sources. It links again after an edit, doing only the work that the edit needs, and updates open pages. |
 
 Both use `mode = "development"`, without `minify` and with source maps. Everything else is as in the
 bundle. If the bundle has no page, they add one that loads every entry.
@@ -202,7 +202,7 @@ add `types = ["@rules_rolldown//hot_types:hot_types"]`.
 While `:app_dev_watch` runs, unused code stays in the bundle, as an edit could start to use it.
 
 They listen on this machine only. To reach one from another machine, run
-`buck2 run //:app_dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
+`weld run //:app_dev -- --host 0.0.0.0 --port 8083`; anyone on the network can then load the app.
 The default port is 4173.
 
 ### Platform and mode
@@ -253,13 +253,13 @@ rolldown_bundle(
 | `single_file` | Inlines dynamic imports. |
 | `url_assets` | Copies the files in `new URL("./game.wasm", import.meta.url)`, which are otherwise left as written. URLs of `static_files` stay, and need code at the top of the output. |
 | `lazy_barrel` | Skips unused parts of modules that only export from others and have no side effects. |
-| `fail_on_warnings` | Makes Rolldown's warnings errors. Buck2 shows warnings of successful actions with `-v 2,stderr`. |
+| `fail_on_warnings` | Makes Rolldown's warnings errors. |
 
 Files with known names are targets too, such as `:app[js/app.js]`, and `:app[index.html]` with
 `html_plugin`. Stylesheets are only written for entries that have styles, which the build knows after
 linking. With `stable_stylesheets = True` every entry has one, empty if need be, and `:app[app.css]` is
 a target.
-Source maps name files by cell and package, such as `<cell>/ui/button.tsx` and
+Source maps name files by repo and package, such as `<repo>/ui/button.tsx` and
 `node_modules/react/index.js`, so they are the same on every machine.
 
 SVG files with the module type `dataurl` become text where that is shorter than Base64. Such a URL is
@@ -323,9 +323,9 @@ lines in every environment.
 `static_files` works as it does on a bundle. With `happy-dom` and in browsers, `fetch("/game.wasm")` gets
 the files. Node reads them next to the test, with `new URL("game.wasm", import.meta.url)`.
 
-`buck2 run //:ui_test_watch` runs the tests of `:ui_test` again after every edit, and stops a run whose
+`weld run //:ui_test_watch` runs the tests of `:ui_test` again after every edit, and stops a run whose
 code is outdated. Add `-- button.test` to run only some files. It links from sources, and leaves checking
-imports and types to `buck2 test`.
+imports and types to `weld test`.
 
 A test may import private files of libraries in `associates`. Each library is linked in exactly one
 form, so the test and the code under test always share state.
@@ -333,7 +333,7 @@ form, so the test and the code under test always share state.
 ### Plugins
 
 A `rolldown_plugin` is a Rust crate and what it needs from the build. Attach it with `plugins`, and
-add it to the `rolldown_toolchain` that `[rolldown] toolchain` in `.buckconfig` names, which links
+add it to the `rolldown_toolchain` that `config["rolldown"]["toolchain"]` in `WELD` names, which links
 all plugins into one runner:
 
 ```starlark
@@ -373,7 +373,7 @@ rolldown_bundle(name = "app", entry = ":main", plugins = [":html", ":messages"])
 ```
 
 The crate has a `register` function; a [complete example](examples/basic_app/messages_plugin/lib.rs)
-is about a hundred lines. `rules_rolldown//:plugin_sdk`, `anyhow`, `serde`, and `serde_json` are
+is about a hundred lines. `@rules_rolldown//:plugin_sdk`, `anyhow`, `serde`, and `serde_json` are
 always among its dependencies. `impl` takes an existing `rust_library` instead of `srcs`.
 
 `scope` says what a plugin changes:
@@ -424,19 +424,19 @@ peer dependency such as `react`, the build fails and names both.
 `rolldown-npm` keeps packages as build targets, with no `package.json` and no JavaScript checked in.
 
 ```sh
-buck2 run rules_rolldown//:npm -- add react react-dom @scope/name@^1.2 --dir npm
+weld run @rules_rolldown//:npm -- add react react-dom @scope/name@^1.2 --dir npm
 ```
 
 ```text
 npm/tarballs.json                 versions, URLs, and hashes
-npm/react/19.1.0/BUCK             //npm/react/19.1.0:react
-npm/scopes/scope/name/1.2.0/BUCK  //npm/scopes/scope/name/1.2.0:name, for @scope/name
+npm/react/19.1.0/BUILD            //npm/react/19.1.0:react
+npm/scopes/scope/name/1.2.0/BUILD //npm/scopes/scope/name/1.2.0:name, for @scope/name
 ```
 
 Dependencies are added too, reusing versions that are already present, but only packages you name are
 visible outside the store. The tool checks each tarball against the hash that npm publishes and
-records its SHA-256, which Buck2 verifies. A build downloads only the packages it uses. The store
-can live in a cell of its own and be used as `my_packages//npm/react/19.1.0:react`.
+records its SHA-256, which Weld verifies. A build downloads only the packages it uses. The store
+can live in a repository of its own and be used as `@my_packages//npm/react/19.1.0:react`.
 
 ### Existing npm repositories
 
@@ -444,20 +444,20 @@ If you already have a `pnpm-lock.yaml` (version 9) or `package-lock.json` (versi
 copy its packages into a store:
 
 ```sh
-buck2 run rules_rolldown//:npm -- sync --lockfile pnpm-lock.yaml --dir npm
+weld run @rules_rolldown//:npm -- sync --lockfile pnpm-lock.yaml --dir npm
 ```
 
 or keep the lockfile as the source of truth and skip the store:
 
 ```sh
-buck2 run rules_rolldown//:npm -- lock pnpm-lock.yaml --out npm_lock.json
+weld run @rules_rolldown//:npm -- lock pnpm-lock.yaml --out npm_lock.json
 ```
 
 ```starlark
 load("@rules_rolldown//:defs.bzl", "npm_packages")
 load(":npm_lock.json", lock = "value")
 
-npm_packages(lock)  # :react, :@scope/name
+npm_packages(lock)  # :react, :@scope__name
 ```
 
 `npm_lock_test(name = ..., lockfile = "pnpm-lock.yaml", generated = "npm_lock.json")` fails when the
@@ -497,19 +497,18 @@ To migrate a repository step by step:
 
 ## Setup
 
-Add this repository as a cell named `rules_rolldown`, next to a cell named `third_party` for Rust
-dependencies and shared toolchains, then load `@rules_rolldown//:defs.bzl`. `third_party` builds its
-Rust toolchain with a `rules_blood` cell, which needs a `target_platform_detector_spec` entry and
-Clang 16+ on `PATH` (or `[blood] cc = /path/to/clang`); this repository's `.buckconfig` shows all
-three. `[rolldown] toolchain` and target-based `[rolldown] node` values (such as `my_app//...` or
-`third_party//node:node`) must be cell-qualified.
+Add this repository as `rules_rolldown` in `WELD`, next to `third_party` for Rust
+dependencies and shared toolchains, register `@third_party//:rust` and `@third_party//:cxx`, then
+load `@rules_rolldown//:defs.bzl`. `config["rolldown"]["toolchain"]` and target-based
+`config["rolldown"]["node"]` values (such as `@my_app//...` or `@third_party//node:node`) must be
+repo-qualified.
 
 ## Development
 
 | Directory | Contents |
 |---|---|
 | `starlark/` | Logic behind the rules, using no build-system functions |
-| `buck2/` | The rules |
+| `weld/` | The rules |
 | `cli/` | The stock runner binary |
 | `runner/` | Compiling, checking, linking, serving, and testing |
 | `plugin_api/` | What plugins are written against |
@@ -519,6 +518,6 @@ three. `[rolldown] toolchain` and target-based `[rolldown] node` values (such as
 | `npm/` | The `rolldown-npm` tool |
 
 ```sh
-buck2 build //...
-buck2 test //...
+weld build //...
+weld test //...
 ```

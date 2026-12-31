@@ -97,7 +97,7 @@ x = read_root_config("a", "b")
 fn find_problems_outside_load_reports_label() {
     // Arrange: a portable load followed by loads of an adapter and of the prelude.
     let source = r#"load("//starlark:core.bzl", "a")
-load("//buck2:defs.bzl", "b")
+load("//weld:defs.bzl", "b")
 load("@prelude//:rules.bzl", "c")
 "#;
 
@@ -108,15 +108,15 @@ load("@prelude//:rules.bzl", "c")
     assert_eq!(
         problems,
         [
-            "npm.bzl:2: `//buck2:defs.bzl` is outside `//starlark:`",
+            "npm.bzl:2: `//weld:defs.bzl` is outside `//starlark:`",
             "npm.bzl:3: `@prelude//:rules.bzl` is outside `//starlark:`",
         ]
     );
 }
 
 #[test]
-fn find_problems_buck2_builtins_reports_each() {
-    // Arrange: a function that calls three Buck2 builtins.
+fn find_problems_build_system_builtins_reports_each() {
+    // Arrange: a function that calls three build-system builtins.
     let source = r#"def f(value):
     package_name()
     return DefaultInfo() if isinstance(value, str) else None

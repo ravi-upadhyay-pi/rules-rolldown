@@ -1,0 +1,16 @@
+repo(
+    name = "rules_rolldown",
+    toolchains = ["@third_party//:rust", "@third_party//:cxx"],
+    config = {
+        "rolldown": {
+            "toolchain": "@rules_rolldown//examples/basic_app:toolchain",
+            "node": "@third_party//node:node",
+        },
+    },
+)
+
+git_dep(
+    name = "third_party",
+    url = "https://github.com/ravi-upadhyay-pi/third-party.git",
+    rev = "92c542fdbe9522e44592997d6224fbf957041b95",
+)

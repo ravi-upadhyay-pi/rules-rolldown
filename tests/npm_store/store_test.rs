@@ -51,8 +51,8 @@ fn add_transitive_package_writes_no_public_target() {
         .filter(|(_, content)| content.contains(r#"visibility = ["PUBLIC"]"#))
         .map(|(path, _)| path.as_str())
         .collect();
-    assert!(files.contains_key("ms/2.1.3/BUCK"));
-    assert_eq!(public, ["scopes/demo/clock/1.2.0/BUCK"]);
+    assert!(files.contains_key("ms/2.1.3/BUILD"));
+    assert_eq!(public, ["scopes/demo/clock/1.2.0/BUILD"]);
 }
 
 /// Adds `packages` to an empty store in a temporary workspace laid out like this repository.
@@ -64,7 +64,7 @@ fn add(packages: &[&str]) -> BTreeMap<String, String> {
     let store = fixtures.join("npm");
     copy_directory(&input("REGISTRY"), &fixtures);
     copy_directory(&input("TARBALLS"), &store);
-    fs::write(workspace.path().join(".buckconfig"), "").unwrap();
+    fs::write(workspace.path().join("WELD"), "").unwrap();
     let status = Command::new(input("ROLLDOWN_NPM"))
         .current_dir(&fixtures)
         .arg("add")

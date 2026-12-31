@@ -1,7 +1,7 @@
-"""Load-time tests for `//buck2:runner.bzl`."""
+"""Load-time tests for `//weld:runner.bzl`."""
 
-load("//buck2:runner.bzl", "crates_error", "plugin_deps", "runner_deps")
 load("//starlark:core.bzl", "render_runner_main")
+load("//weld:runner.bzl", "crates_error", "plugin_deps", "runner_deps")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_runner_helpers():

@@ -71,7 +71,7 @@ def chunk_group(
     Args:
       name: Name of the chunk.
       packages: Globs of npm package names, such as `react` or `@app/*`.
-      files: Globs of library files, as paths from the root of the cell. Without `packages` and
+      files: Globs of library files, as paths from the root of the repository. Without `packages` and
         `files`, a group has all modules.
       priority: The group with the highest number gets a module that several match.
       entries_aware: Whether modules needed by different entries go into different chunks.

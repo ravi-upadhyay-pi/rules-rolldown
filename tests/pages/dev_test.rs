@@ -1,4 +1,4 @@
-//! Runs the servers that come with a bundle, as `buck2 run` does.
+//! Runs the servers that come with a bundle, as `weld run` does.
 
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};

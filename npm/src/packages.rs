@@ -22,7 +22,7 @@ pub struct Package {
     pub version: String,
     /// Hashes published by the registry, checked when `sha256` is computed.
     pub integrity: String,
-    /// Lowercase hex SHA-256 of the tarball, which Buck2 verifies.
+    /// Lowercase hex SHA-256 of the tarball, which Weld verifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     /// Compressed tarball size in bytes, enabling REAPI cache lookup without downloading.

@@ -4,15 +4,16 @@ on:
   push:
     branches: [main]
 jobs:
-  buck2:
+  weld:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Install Buck2 and configure localhost REAPI caching; Rust and Node come from external cells.
-      - uses: ravi-upadhyay-pi/setup-ci/buck2@main
-      - name: Build and test with Buck2
+      - uses: ravi-upadhyay-pi/setup-ci/weld@main
+        env:
+          POST_JOB_STATUS: ${{ job.status }}
+      - name: Build and test with Weld
         env:
           ROLLDOWN_BROWSER: google-chrome
         run: |
-          buck2 build //...
-          buck2 test //...
+          weld build //...
+          weld test //...

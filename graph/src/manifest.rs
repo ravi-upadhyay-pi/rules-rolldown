@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-/// Buck2 reads this as a passing validation.
+/// Passing validation marker emitted by `check` and `typecheck`.
 pub const VALIDATION_PASSED: &str = r#"{"version": 1, "data": {"status": "success"}}"#;
 
 /// First-party sources that are imported together.

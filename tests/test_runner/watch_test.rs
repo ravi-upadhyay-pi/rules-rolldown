@@ -1,4 +1,4 @@
-//! Runs tests again after edits, as `buck2 run :…_watch` does.
+//! Runs tests again after edits, as `weld run :…_watch` does.
 
 use std::env;
 use std::fs;

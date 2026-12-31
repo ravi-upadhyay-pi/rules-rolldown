@@ -634,7 +634,7 @@ fn dev_answers_head_without_body() {
 
 #[test]
 fn dev_follows_generated_file_that_moves() {
-    // Arrange: a running dev server whose spec is a symlink, as in Buck2's output directory.
+    // Arrange: a running dev server whose spec is a symlink, as in a build output directory.
     let mut project = game();
     let port = start(&project);
     let mut events = Events::open(port);

@@ -1,29 +1,31 @@
-"""Load-time tests for `//buck2:providers.bzl` and `//buck2:runner.bzl` plugin validation."""
+"""Load-time tests for `//weld:providers.bzl` and `//weld:runner.bzl` plugin validation."""
 
-load("//buck2:bundle.bzl", "encode_bundle_options")
-load("//buck2:library.bzl", "library_source_paths", "unique_surfaces")
-load("//buck2:providers.bzl", "owned_path", "unique_artifact_map")
-load("//buck2:runner.bzl", "runner_plugins_error")
 load("//starlark:output.bzl", "code_splitting", "filenames", "minify_options")
+load("//weld:bundle.bzl", "encode_bundle_options")
+load("//weld:library.bzl", "library_source_paths", "unique_surfaces")
+load("//weld:providers.bzl", "owned_path", "unique_artifact_map")
+load("//weld:runner.bzl", "runner_plugins_error")
 load(":assert_eq.bzl", "assert_eq")
 
 def check_provider_helpers():
     """Runs every test in this file."""
-    _owned_path_scopes_by_cell_and_package()
+    _owned_path_scopes_by_repo_and_package()
     _unique_artifact_map_rejects_duplicate_paths()
     _library_source_paths_requires_matching_srcs_artifact()
     _dep_surfaces_dedupes_alias_labels_by_id()
     _encode_bundle_options_rejects_raw_strings()
     _runner_plugins_error_rejects_builtin_and_missing_rust_lib()
 
-def _owned_path_scopes_by_cell_and_package():
+def _owned_path_scopes_by_repo_and_package():
     artifact = struct(short_path = "button.tsx")
-    cell_a = struct(label = struct(cell = "cell_a", package = "ui"))
-    cell_b = struct(label = struct(cell = "cell_b", package = "ui"))
-    root_pkg = struct(label = struct(cell = "cell_a", package = ""))
-    assert_eq("cell_a/ui/button.tsx", owned_path(cell_a, artifact))
-    assert_eq("cell_b/ui/button.tsx", owned_path(cell_b, artifact))
-    assert_eq("cell_a/button.tsx", owned_path(root_pkg, artifact))
+    repo_a = struct(label = struct(repo = "repo_a", package = "ui"))
+    repo_b = struct(label = struct(repo = "repo_b", package = "ui"))
+    root_pkg = struct(label = struct(repo = "repo_a", package = ""))
+    no_repo = struct(label = struct(package = "ui"))
+    assert_eq("repo_a/ui/button.tsx", owned_path(repo_a, artifact))
+    assert_eq("repo_b/ui/button.tsx", owned_path(repo_b, artifact))
+    assert_eq("repo_a/button.tsx", owned_path(root_pkg, artifact))
+    assert_eq("ui/button.tsx", owned_path(no_repo, artifact))
 
 def _runner_plugins_error_rejects_builtin_and_missing_rust_lib():
     custom = struct(plugin_name = "custom", builtin = False, rust_lib = "app//:custom_lib")
