@@ -7,11 +7,11 @@ use oxc_ast::ast::{Argument, CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{SourceType, Span};
-use rules_rolldown::plugin::rolldown::{
+use rolldown_plugin_api::rolldown::{
     HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
     HookResolveIdReturn, HookUsage, SharedLoadPluginContext,
 };
-use rules_rolldown::plugin::{
+use rolldown_plugin_api::{
     BundlePlugin, Collected, LibraryPlugin, Module, PluginContext, Registry,
 };
 use serde::Deserialize;

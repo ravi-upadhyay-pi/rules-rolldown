@@ -67,7 +67,7 @@ _rolldown_toolchain = rule(
         # Buck2 builds exec deps lazily: the type checker only compiles when a library enables it.
         "typechecker": attrs.exec_dep(
             providers = [RunInfo],
-            default = "//crates:rolldown-typecheck",
+            default = "//typecheck:rolldown-typecheck",
         ),
     },
     is_toolchain_rule = True,

@@ -10,10 +10,10 @@ load(
     "rolldown_test",
     "rolldown_toolchain",
 )
+load("//buck2:rust_deps.bzl", "rust_deps")
 load(":npm_lock.json", lock = "value")
 
 npm_packages(lock)
-
 
 # The entry library. A bundle has no sources of its own.
 rolldown_lib(
@@ -84,19 +84,19 @@ rolldown_dev(
     plugins = PLUGINS,
 )
 
-_PLUGIN_DEPS = [
-    "third_party//rust/oxc_allocator/0.144.0:oxc_allocator",
-    "third_party//rust/oxc_ast/0.144.0:oxc_ast",
-    "third_party//rust/oxc_ast_visit/0.144.0:oxc_ast_visit",
-    "third_party//rust/oxc_parser/0.144.0:oxc_parser",
-    "third_party//rust/oxc_span/0.144.0:oxc_span",
-]
+_PLUGIN_DEPS = rust_deps(
+    "oxc_allocator",
+    "oxc_ast",
+    "oxc_ast_visit",
+    "oxc_parser",
+    "oxc_span",
+)
 
 # A runner that also contains this app's own plugin.
 rolldown_cli(
     name = "cli",
     plugins = {"messages_plugin": "messages_plugin/lib.rs"},
-    deps = _PLUGIN_DEPS,
+    deps = ["//:plugin_sdk"] + _PLUGIN_DEPS,
 )
 
 # Repo-level toolchain wired in `.buckconfig` so all targets use `:cli` without per-target `cli =`.
@@ -191,10 +191,5 @@ rust_test(
     srcs = ["messages_plugin/lib.rs"],
     crate_root = "messages_plugin/lib.rs",
     edition = "2024",
-    deps = [
-        "//crates:runner_lib",
-        "third_party//rust/anyhow/1.0.105:anyhow",
-        "third_party//rust/serde/1.0.230:serde",
-        "third_party//rust/serde_json/1.0.157:serde_json",
-    ] + _PLUGIN_DEPS,
+    deps = ["//:plugin_sdk"] + rust_deps("anyhow", "serde", "serde_json") + _PLUGIN_DEPS,
 )

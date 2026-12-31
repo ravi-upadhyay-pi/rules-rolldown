@@ -143,7 +143,8 @@ form, so the test and the code under test always share state.
 ### Plugins
 
 Plugins are Rust crates with a `register` function. A
-[complete example](examples/basic_app/messages_plugin/lib.rs) is about a hundred lines.
+[complete example](examples/basic_app/messages_plugin/lib.rs) is about a hundred lines. They are written
+against `rules_rolldown//:plugin_sdk`, which `rolldown_cli` links by itself.
 
 - A **library plugin** (`rolldown_lib(plugins = [...])`) can provide, load, and transform modules, but
   only sees files that its library owns. The build fails if its patterns match none of them.
@@ -171,7 +172,7 @@ peer dependency such as `react`, the build fails and names both.
 `rolldown-npm` keeps packages as build targets, with no `package.json` and no JavaScript checked in.
 
 ```sh
-buck2 run rules_rolldown//crates:rolldown-npm -- add react react-dom @scope/name@^1.2 --dir npm
+buck2 run rules_rolldown//:npm -- add react react-dom @scope/name@^1.2 --dir npm
 ```
 
 ```text
@@ -191,13 +192,13 @@ If you already have a `pnpm-lock.yaml` (version 9) or `package-lock.json` (versi
 copy its packages into a store:
 
 ```sh
-buck2 run rules_rolldown//crates:rolldown-npm -- sync --lockfile pnpm-lock.yaml --dir npm
+buck2 run rules_rolldown//:npm -- sync --lockfile pnpm-lock.yaml --dir npm
 ```
 
 or keep the lockfile as the source of truth and skip the store:
 
 ```sh
-buck2 run rules_rolldown//crates:rolldown-npm -- lock pnpm-lock.yaml --out npm_lock.json
+buck2 run rules_rolldown//:npm -- lock pnpm-lock.yaml --out npm_lock.json
 ```
 
 ```starlark
@@ -257,11 +258,13 @@ three. `[rolldown] toolchain` and target-based `[rolldown] node` values (such as
 |---|---|
 | `starlark/` | Logic behind the rules, using no build-system functions |
 | `buck2/` | The rules |
-| `crates/graph/` | Libraries, packages, and import resolution, shared by the runner and the type checker |
-| `crates/runner/` | Compiling, checking, linking, serving, and testing |
-| `crates/typecheck/` | The type checker |
-| `crates/npm/` | The `rolldown-npm` tool |
-| `crates/plugins/` | Built-in plugins |
+| `cli/` | The stock runner binary |
+| `runner/` | Compiling, checking, linking, serving, and testing |
+| `plugin_api/` | What plugins are written against |
+| `plugins/` | Built-in plugins |
+| `graph/` | Libraries, packages, and import resolution, shared by the runner and the type checker |
+| `typecheck/` | The type checker |
+| `npm/` | The `rolldown-npm` tool |
 
 ```sh
 buck2 build //...

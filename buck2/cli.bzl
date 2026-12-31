@@ -1,17 +1,17 @@
 """Builds custom Rolldown runner binaries in pure Buck2."""
 
+load("//buck2:rust_deps.bzl", "rust_deps")
 load("//starlark:core.bzl", "render_cli_main")
 
 # Crates linked into every custom runner; explicit cell names work both here and in downstream repos.
+_PLUGIN_SDK = "rules_rolldown//:plugin_sdk"
 _BASE_DEPS = [
-    "rules_rolldown//crates:banner_plugin",
-    "rules_rolldown//crates:html_plugin",
-    "rules_rolldown//crates:runner_lib",
-    "third_party//rust/anyhow/1.0.105:anyhow",
-    "third_party//rust/serde/1.0.230:serde",
-    "third_party//rust/serde_json/1.0.157:serde_json",
-]
-_RESERVED_PLUGIN_NAMES = ("main", "banner_plugin", "html_plugin", "rules_rolldown", "std")
+    _PLUGIN_SDK,
+    "rules_rolldown//plugins/banner:banner",
+    "rules_rolldown//plugins/html:html",
+    "rules_rolldown//runner:runner",
+] + rust_deps("anyhow", "serde", "serde_json")
+_RESERVED_PLUGIN_NAMES = ("main", "banner_plugin", "html_plugin", "rolldown_plugin_api", "rules_rolldown", "std")
 _RUST_KEYWORDS = (
     "abstract",
     "as",
@@ -97,6 +97,33 @@ def validate_plugins(plugins):
         seen_sources[source] = plugin_name
     return None
 
+def runner_deps(deps, cell, package):
+    """The base crates and `deps` without repeats, as `rustc` rejects a crate that is named twice.
+
+    Args:
+      deps: Labels of additional crates, returned as written.
+      cell: Name of the cell that uses them.
+      package: Path of the package that uses them.
+    """
+    result = list(_BASE_DEPS)
+    seen = {label: True for label in _BASE_DEPS}
+    for dep in deps:
+        key = _canonical_label(dep, cell, package)
+        if key not in seen:
+            seen[key] = True
+            result.append(dep)
+    return result
+
+def _canonical_label(label, cell, package):
+    """One spelling for all labels of a target. Only for comparing, as `cell` may be unknown to itself."""
+    if label.startswith(":"):
+        label = "//" + package + label
+    label = cell + label if label.startswith("//") else label.removeprefix("@")
+    if ":" not in label:
+        label += ":" + label.rsplit("/", 1)[-1]
+    # The SDK is an alias of this target.
+    return _PLUGIN_SDK if label == "rules_rolldown//plugin_api:plugin_api" else label
+
 def _render_cli_main_impl(ctx):
     # Emit `mod <name>;` above `main()` so `rustc` loads each mapped plugin file from `src/`.
     modules = "".join(["mod %s;\n" % name for name in ctx.attrs.plugins])
@@ -133,15 +160,11 @@ def rolldown_cli(name, plugins = {}, deps = [], **kwargs):
     mapped_srcs = {":" + main_target: "src/main.rs"}
     for plugin_name, source in plugins.items():
         mapped_srcs[source] = "src/%s.rs" % plugin_name
-    all_deps = list(_BASE_DEPS)
-    for dep in deps:
-        if dep not in all_deps:
-            all_deps.append(dep)
     native.rust_binary(
         name = name,
         crate_root = "src/main.rs",
         edition = "2024",
         mapped_srcs = mapped_srcs,
-        deps = all_deps,
+        deps = runner_deps(deps, get_cell_name(), package_name()),
         **kwargs
     )

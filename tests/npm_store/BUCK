@@ -1,8 +1,9 @@
 load("//:defs.bzl", "rolldown_test")
+load("//buck2:rust_deps.bzl", "rust_deps")
 load("//tests/npm_store/npm:tarballs.json", store_index = "value")
 
 # Regenerate the store from this directory with:
-#   buck2 run //crates:rolldown-npm -- add react react-dom ms @demo/clock --registry registry
+#   buck2 run //:npm -- add react react-dom ms @demo/clock --registry registry
 rust_test(
     name = "store_test",
     srcs = [
@@ -13,14 +14,11 @@ rust_test(
     edition = "2024",
     run_env = {
         "REGISTRY": "$(location :registry)",
-        "ROLLDOWN_NPM": "$(exe //crates:rolldown-npm)",
+        "ROLLDOWN_NPM": "$(exe //:npm)",
         "STORE_INDEX": json.encode(store_index),
         "TARBALLS": "$(location :tarballs)",
     },
-    deps = [
-        "third_party//rust/serde_json/1.0.157:serde_json",
-        "third_party//rust/tempfile/3.27.0:tempfile",
-    ],
+    deps = rust_deps("serde_json", "tempfile"),
 )
 
 filegroup(
