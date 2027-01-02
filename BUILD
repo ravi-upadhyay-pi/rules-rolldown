@@ -20,13 +20,13 @@ local_repo(
 git_dep(
     name: "weld_rules",
     url: "https://github.com/ravi-upadhyay-pi/weld.git",
-    branch: "main",
+    rev: "caa08e435bed3a06bd575de8087b2d8ecf0262e7",
 )
 
 git_dep(
     name: "third_party",
     url: "https://github.com/ravi-upadhyay-pi/third-party.git",
-    rev: "82713ab70a5deee8e6b92112941303ed36c7948e",
+    rev: "00cd2aa540692bfc2ab4807b925be01a0069388d",
 )
 
 // Names for other repositories: the npm tool, and the crate that custom plugins are written against.
