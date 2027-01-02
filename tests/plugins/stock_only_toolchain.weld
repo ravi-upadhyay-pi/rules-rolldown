@@ -2,6 +2,11 @@
 
 rule stock_only_toolchain(base: Dep = toolchain_dep("rolldown")) {
     let info = base.RolldownToolchainInfo
+    let sentinel = ctx.actions.write(
+        out: "custom-runner-must-not-run",
+        content: "#!/bin/sh\necho custom-runner-must-not-run >&2\nexit 1\n",
+        executable: true,
+    )
     return [
         DefaultInfo {},
         RolldownToolchainInfo {
@@ -9,8 +14,8 @@ rule stock_only_toolchain(base: Dep = toolchain_dep("rolldown")) {
             default_typecheck: info.default_typecheck,
             node_artifact: info.node_artifact,
             node_path: info.node_path,
-            // A program that does not exist only fails the actions that run it.
-            runner: "custom-runner-must-not-run",
+            // A stub that fails only the actions that invoke it, while remaining a valid artifact.
+            runner: sentinel,
             stock_runner: info.stock_runner,
             typechecker: info.typechecker,
         },

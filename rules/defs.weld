@@ -590,7 +590,15 @@ rule extract_archive(src: File, strip_prefix: str = "") {
 // Wraps an @weld_rules//rules/npm:defs.weld `npm_package` target, an extracted directory,
 // or checked-in `package_json` + `srcs` as a linkable RolldownInfo target.
 fn npm_linkable(spec, artifact: Artifact) {
-    return { "spec": spec, "compiled_dev": None, "compiled_prod": None, "has_custom": false, "artifacts": [artifact] }
+    return {
+        "spec": spec,
+        "typed_spec": spec,
+        "compiled_dev": None,
+        "compiled_prod": None,
+        "has_custom": false,
+        "artifacts": [artifact],
+        "typed_artifacts": [artifact],
+    }
 }
 
 rule rolldown_npm_lib(
@@ -748,8 +756,49 @@ fn dep_entries_for(deps: Vec<Dep>, keep_deps: Vec<Dep>, plugins) -> Vec<DepEntry
     return own + kept + runtime
 }
 
-fn library_info(spec, raw_artifacts: Vec<Artifact>, compiled_dev, compiled_prod, custom: bool, dep_infos, type_infos) {
-    let entry = { "spec": spec, "artifacts": raw_artifacts, "compiled_dev": compiled_dev, "compiled_prod": compiled_prod, "has_custom": custom }
+fn is_typed_source(f: Artifact) -> bool {
+    let e = f.extension
+    return e == ".ts" || e == ".tsx" || e == ".mts" || e == ".cts" || e == ".js" || e == ".jsx" || e == ".mjs" || e == ".cjs" || e == ".json"
+}
+
+fn typed_src_entry(ctx, f: Artifact, keep: bool) {
+    return { "repo": ctx.label.repo, "pkg": ctx.label.package, "short_path": f.short_path, "file": if keep { f } else { f.path } }
+}
+
+fn typed_spec_for(ctx, spec, srcs: Vec<File>, module_types: Map<str, str>) {
+    let keep_all = module_types != {}
+    return {
+        "id": spec.id,
+        "name": spec.name,
+        "src_files": [typed_src_entry(ctx, s, keep_all || is_typed_source(s)) for s in srcs],
+        "export_files": spec.export_files,
+        "dep_entries": spec.dep_entries,
+        "type_entries": spec.type_entries,
+        "define": spec.define,
+        "tsconfig": spec.tsconfig,
+        "module_types": spec.module_types,
+        "side_effect_files": spec.side_effect_files,
+        "platforms": spec.platforms,
+        "bundle_imports": spec.bundle_imports,
+        "keep_deps": spec.keep_deps,
+    }
+}
+
+fn typed_artifacts_for(srcs: Vec<File>, module_types: Map<str, str>) -> Vec<Artifact> {
+    if module_types != {} { return srcs }
+    return [s for s in srcs if is_typed_source(s)]
+}
+
+fn library_info(spec, typed_spec, raw_artifacts: Vec<Artifact>, typed_artifacts: Vec<Artifact>, compiled_dev, compiled_prod, custom: bool, dep_infos, type_infos) {
+    let entry = {
+        "spec": spec,
+        "typed_spec": typed_spec,
+        "artifacts": raw_artifacts,
+        "typed_artifacts": typed_artifacts,
+        "compiled_dev": compiled_dev,
+        "compiled_prod": compiled_prod,
+        "has_custom": custom,
+    }
     let libs = tset(items: [entry], children: [d.libraries for d in dep_infos])
     let typed = tset(items: [entry], children: [d.typed_libraries for d in dep_infos + type_infos])
     return RolldownInfo {
@@ -796,22 +845,33 @@ fn link_specs(entries, mode: str, raw: bool) {
     }
 }
 
-fn run_imports_check(ctx, runner, tc, spec, srcs: Vec<Artifact>, plugins, dep_infos, associates: Vec<str>, allow_node: bool) -> Artifact {
-    let check_json = ctx.actions.write_json(
-        out: "check.json",
-        content: {
+fn run_imports_check(ctx, runner, tc, spec, srcs: Vec<Artifact>, plugins, dep_infos, associates: Vec<str>, allow_node: bool, compiled_dev: Option<Artifact> = None, compiled_prod: Option<Artifact> = None) -> Artifact {
+    let content = if compiled_dev != None {
+        {
             "library": spec,
             "all_libraries": [d.surface for d in dep_infos],
             "associates": associates,
             "allow_node_builtins": allow_node,
-        },
-        with_inputs: true,
-    )
+            "compiled_dev": compiled_dev,
+            "compiled_prod": compiled_prod,
+        }
+    } else {
+        {
+            "library": spec,
+            "all_libraries": [d.surface for d in dep_infos],
+            "associates": associates,
+            "allow_node_builtins": allow_node,
+        }
+    }
+    let check_json = ctx.actions.write_json(out: "check.json", content: content, with_inputs: true)
+    let compiled_inputs = if compiled_dev != None { [compiled_dev, compiled_prod] } else { [] }
+    let plugin_inputs = if compiled_dev != None { [] } else { plugin_artifacts(plugins, tc) }
+    let check_runtime = if has_custom(plugins) && compiled_dev == None { ["node"] } else { [] }
     return ctx.actions.run(
         cmd: [runner, "check", "--spec", check_json, "--out", "$(out)"],
-        inputs: [runner, check_json] + srcs + plugin_artifacts(plugins, tc),
+        inputs: [runner, check_json] + srcs + plugin_inputs + compiled_inputs,
         env: node_env(tc),
-        runtime: ["node"],
+        runtime: check_runtime,
         out: "checked.json",
         category: "rolldown_check",
     )
@@ -821,12 +881,12 @@ fn run_typecheck(ctx, tc, enabled: Option<bool>, info, tsconfig_opts, platforms:
     let active = if enabled == None { tc.default_typecheck } else { enabled }
     if !active { return [] }
     let typings = tset(children: [p.typings for p in plugins])
-    let typed_files = tset(children: [e.artifacts for e in info.typed_libraries])
+    let typed_files = tset(children: [e.typed_artifacts for e in info.typed_libraries])
     let spec_json = ctx.actions.write_json(
         out: "typecheck.json",
         content: {
             "library": info.id,
-            "all_libraries": [e.spec for e in info.typed_libraries],
+            "all_libraries": [e.typed_spec for e in info.typed_libraries],
             "options": if tsconfig_opts != None { tsconfig_opts } else { TsConfigOptions {} },
             "associates": associates,
             "typings_list": typings,
@@ -890,8 +950,18 @@ rule rolldown_lib(
     let compile_inputs = [chosen_runner, compile_spec] + srcs + plugin_artifacts(plugin_infos, chain)
     let dev_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "development", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: ["node"], is_dir: true, out: "development", category: "rolldown_compile", identifier: "development") } else { None }
     let prod_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "production", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: ["node"], is_dir: true, out: "production", category: "rolldown_compile", identifier: "production") } else { None }
-    let info = library_info(spec, srcs + plugin_artifacts(plugin_infos, chain), dev_out, prod_out, custom, dep_infos, type_infos)
-    let checked = run_imports_check(ctx, chosen_runner, chain, spec, srcs, plugin_infos, dep_infos, [], false)
+    let info = library_info(
+        spec,
+        typed_spec_for(ctx, spec, srcs, module_types),
+        srcs + plugin_artifacts(plugin_infos, chain),
+        typed_artifacts_for(srcs, module_types),
+        dev_out,
+        prod_out,
+        custom,
+        dep_infos,
+        type_infos,
+    )
+    let checked = run_imports_check(ctx, chosen_runner, chain, spec, srcs, plugin_infos, dep_infos, [], false, dev_out, prod_out)
     let typechecked = run_typecheck(ctx, chain, typecheck, info, tsconfig_opts, platforms, plugin_infos, [])
     let outputs = if prebundle { [dev_out, prod_out] } else { srcs }
     return [
@@ -950,7 +1020,7 @@ fn has_html_plugin(plugins) -> bool {
     return false
 }
 
-fn build_bundle(ctx, raw: bool, dev: bool, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc) {
+fn build_bundle(ctx, raw: bool, dev: bool, watch: bool, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, static_dirs, tc) {
     let chain = tc.RolldownToolchainInfo
     let targets = if entry != None { [entry] } else { entries }
     let names = if entry != None { [ctx.name] } else { entry_names }
@@ -985,11 +1055,19 @@ fn build_bundle(ctx, raw: bool, dev: bool, entry, entry_names, entries, plugins,
         "strict_execution_order": strict_execution_order,
         "static_names": static_names,
         "static_files": static_files,
+        "static_dirs": if watch { static_dirs } else { [] },
+        "has_static_dirs": static_dirs != [],
         "dev": dev,
     }
     let spec_file = ctx.actions.write_json(out: if dev { "watched.json" } else { "bundle.json" }, content: spec, with_inputs: true)
-    let inputs = tset(items: [chosen_runner, spec_file] + linked.artifacts + plugin_artifacts(plugin_infos, chain) + static_files)
+    let watch_dirs = if watch { static_dirs } else { [] }
+    let inputs = tset(items: [chosen_runner, spec_file] + linked.artifacts + plugin_artifacts(plugin_infos, chain) + static_files + watch_dirs)
     return { "runner": chosen_runner, "spec_file": spec_file, "inputs": inputs, "names": names, "has_html": has_html_plugin(plugin_infos), "env": node_env(chain) }
+}
+
+fn overlay_static_dirs(ctx, raw_out: Artifact, static_dirs: Vec<File>) -> Artifact {
+    if static_dirs == [] { return raw_out }
+    return ctx.actions.merged_dir(out: "dist", srcs: [raw_out] + static_dirs)
 }
 
 rule _rolldown_bundle(
@@ -1018,15 +1096,17 @@ rule _rolldown_bundle(
     strict_execution_order: bool = false,
     static_names: Vec<str> = [],
     static_files: Vec<File> = [],
+    static_dirs: Vec<File> = [],
     tc: Dep = toolchain_dep("rolldown"),
 ) {
-    let b = build_bundle(ctx, force_raw, false, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc)
-    let out = ctx.actions.run(
+    let b = build_bundle(ctx, force_raw, false, false, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, static_dirs, tc)
+    let raw_out = ctx.actions.run(
         cmd: [b.runner, "bundle", "--spec", b.spec_file, "--out", "$(out)"],
         inputs: b.inputs,
-        env: b.env, runtime: ["node"], is_dir: true, out: "dist",
+        env: b.env, runtime: ["node"], is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
         category: "rolldown_bundle",
     )
+    let out = overlay_static_dirs(ctx, raw_out, static_dirs)
     let sub = bundle_sub_targets(out, b.names, format, sourcemap, stable_stylesheets, filenames, b.has_html)
     return [DefaultInfo { outputs: [out], sub_targets: sub }]
 }
@@ -1057,15 +1137,17 @@ rule _rolldown_dev(
     strict_execution_order: bool = false,
     static_names: Vec<str> = [],
     static_files: Vec<File> = [],
+    static_dirs: Vec<File> = [],
     tc: Dep = toolchain_dep("rolldown"),
 ) {
-    let b = build_bundle(ctx, force_raw, true, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc)
-    let out = ctx.actions.run(
+    let b = build_bundle(ctx, force_raw, true, false, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, static_dirs, tc)
+    let raw_out = ctx.actions.run(
         cmd: [b.runner, "bundle", "--spec", b.spec_file, "--out", "$(out)"],
         inputs: b.inputs,
-        env: b.env, runtime: ["node"], is_dir: true, out: "dist",
+        env: b.env, runtime: ["node"], is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
         category: "rolldown_bundle",
     )
+    let out = overlay_static_dirs(ctx, raw_out, static_dirs)
     return [DefaultInfo { outputs: [out] }, RunInfo { args: [b.runner, "serve", "--bundle", out, "--spec", b.spec_file], hidden: [b.runner, out, b.spec_file] }]
 }
 
@@ -1095,9 +1177,10 @@ rule _rolldown_dev_watch(
     strict_execution_order: bool = false,
     static_names: Vec<str> = [],
     static_files: Vec<File> = [],
+    static_dirs: Vec<File> = [],
     tc: Dep = toolchain_dep("rolldown"),
 ) {
-    let b = build_bundle(ctx, true, true, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc)
+    let b = build_bundle(ctx, true, true, true, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, static_dirs, tc)
     return [DefaultInfo { outputs: [b.spec_file] }, RunInfo { args: [b.runner, "dev", "--spec", b.spec_file], hidden: b.inputs }]
 }
 
@@ -1128,6 +1211,7 @@ fn rolldown_bundle(
     strict_execution_order: bool = false,
     static_names: Vec<str> = [],
     static_files: Vec<str> = [],
+    static_dirs: Vec<str> = [],
     tc: any = toolchain_dep("rolldown"),
     visibility: Vec<str> = ["PUBLIC"],
 ) {
@@ -1143,7 +1227,7 @@ fn rolldown_bundle(
         lazy_barrel: lazy_barrel, fail_on_warnings: fail_on_warnings,
         stable_stylesheets: stable_stylesheets, single_file: single_file, mode: mode,
         force_raw: raw, strict_execution_order: strict_execution_order,
-        static_names: static_names, static_files: static_files,
+        static_names: static_names, static_files: static_files, static_dirs: static_dirs,
         tc: tc, visibility: visibility,
     )
     if platform == "browser" && format != "cjs" {
@@ -1157,7 +1241,7 @@ fn rolldown_bundle(
             url_assets: url_assets, lazy_barrel: lazy_barrel, fail_on_warnings: fail_on_warnings,
             stable_stylesheets: stable_stylesheets, single_file: single_file, mode: "development",
             force_raw: raw, strict_execution_order: strict_execution_order,
-            static_names: static_names, static_files: static_files,
+            static_names: static_names, static_files: static_files, static_dirs: static_dirs,
             tc: tc, visibility: visibility,
         )
         _rolldown_dev_watch(
@@ -1168,13 +1252,13 @@ fn rolldown_bundle(
             url_assets: url_assets, lazy_barrel: lazy_barrel, fail_on_warnings: fail_on_warnings,
             stable_stylesheets: stable_stylesheets, single_file: single_file, mode: "development",
             force_raw: true, strict_execution_order: strict_execution_order,
-            static_names: static_names, static_files: static_files,
+            static_names: static_names, static_files: static_files, static_dirs: static_dirs,
             tc: tc, visibility: visibility,
         )
     }
 }
 
-fn build_test(ctx, raw: bool, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env_name: str, omit_css: bool, screenshot: bool, static_names, static_files, mode: str, tc, dom: Dep) {
+fn build_test(ctx, raw: bool, watch: bool, with_validations: bool, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env_name: str, omit_css: bool, screenshot: bool, static_names, static_files, static_dirs, mode: str, tc, dom: Option<Dep>) {
     let chain = tc.RolldownToolchainInfo
     if screenshot && env_name != "browser" { fail("${ctx.label.raw_target}: `screenshot` needs `env = \"browser\"`") }
     let platform = if env_name == "node" { "node" } else { "browser" }
@@ -1206,7 +1290,17 @@ fn build_test(ctx, raw: bool, srcs, deps, associates, types, plugins, runner, ts
         "keep_deps": [],
     }
     let lib_art = srcs + plugin_artifacts(lib_plugins, chain)
-    let info = library_info(lib_spec, lib_art, None, None, has_custom(lib_plugins), dep_infos, type_infos)
+    let info = library_info(
+        lib_spec,
+        typed_spec_for(ctx, lib_spec, srcs, {}),
+        lib_art,
+        typed_artifacts_for(srcs, {}),
+        None,
+        None,
+        has_custom(lib_plugins),
+        dep_infos,
+        type_infos,
+    )
     let linked = link_specs(info.libraries, mode, raw)
     let chosen_runner = pick_runner(runner, chain, has_custom(plugin_infos) || linked.needs_custom)
     let bundle_spec = {
@@ -1222,14 +1316,16 @@ fn build_test(ctx, raw: bool, srcs, deps, associates, types, plugins, runner, ts
         "plugins": [plugin_use_entry(p, node_arg(chain), false) for p in bundle_plugins],
         "static_names": static_names,
         "static_files": static_files,
+        "static_dirs": if watch { static_dirs } else { [] },
         "associates": associate_ids,
         "allow_node_builtins": allow_node,
         "omit_css": omit_css,
     }
     let spec_file = ctx.actions.write_json(out: "test_bundle.json", content: bundle_spec, with_inputs: true)
-    let bundle_inputs = tset(items: [chosen_runner, spec_file] + linked.artifacts + plugin_artifacts(bundle_plugins, chain) + static_files)
+    let watch_dirs = if watch { static_dirs } else { [] }
+    let bundle_inputs = tset(items: [chosen_runner, spec_file] + linked.artifacts + plugin_artifacts(bundle_plugins, chain) + static_files + watch_dirs)
     let browser = read_root_config("rolldown", "browser", DEFAULT_BROWSER)
-    let dom_js = dom.outputs[0].project("happy_dom.mjs")
+    let dom_js = if env_name == "happy-dom" { dom.outputs[0].project("happy_dom.mjs") } else { None }
     let opts = ["--env", env_name] +
         (if env_name != "browser" { ["--node", node_arg(chain)] } else { ["--browser", browser] }) +
         (if env_name == "happy-dom" { ["--dom", dom_js] } else { [] }) +
@@ -1239,11 +1335,15 @@ fn build_test(ctx, raw: bool, srcs, deps, associates, types, plugins, runner, ts
         (if env_name == "happy-dom" { [dom_js] } else { [] })
     let runtimes = if env_name == "browser" { ["chrome"] } else { if chain.node_artifact != None { [] } else { ["node"] } }
     let env = if env_name == "browser" || chain.node_artifact == None { { PATH: DEFAULT_PATH } } else { {} }
-    let checked = run_imports_check(ctx, chosen_runner, chain, lib_spec, srcs, lib_plugins, dep_infos, associate_ids, allow_node)
-    let typechecked = run_typecheck(ctx, chain, typecheck, info, tsconfig_opts, [platform], plugin_infos, associate_ids)
+    let validations = if with_validations {
+        [run_imports_check(ctx, chosen_runner, chain, lib_spec, srcs, lib_plugins, dep_infos, associate_ids, allow_node)] +
+            run_typecheck(ctx, chain, typecheck, info, tsconfig_opts, [platform], plugin_infos, associate_ids)
+    } else {
+        []
+    }
     return {
         "runner": chosen_runner, "spec_file": spec_file, "bundle_inputs": bundle_inputs, "opts": opts, "hidden": hidden,
-        "env": env, "runtimes": runtimes, "validations": [checked] + typechecked,
+        "env": env, "runtimes": runtimes, "validations": validations,
     }
 }
 
@@ -1261,18 +1361,20 @@ test_rule _rolldown_test(
     screenshot: bool = false,
     static_names: Vec<str> = [],
     static_files: Vec<File> = [],
+    static_dirs: Vec<File> = [],
     mode: str = "development",
     force_raw: bool = false,
     tc: Dep = toolchain_dep("rolldown"),
-    dom: Dep = HAPPY_DOM,
+    dom: Option<Dep> = None,
 ) {
-    let t = build_test(ctx, force_raw, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env, omit_css, screenshot, static_names, static_files, mode, tc, dom)
-    let bundle = ctx.actions.run(
+    let t = build_test(ctx, force_raw, false, true, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env, omit_css, screenshot, static_names, static_files, static_dirs, mode, tc, dom)
+    let raw_bundle = ctx.actions.run(
         cmd: [t.runner, "bundle", "--spec", t.spec_file, "--out", "$(out)"],
         inputs: t.bundle_inputs,
-        env: node_env(tc.RolldownToolchainInfo), runtime: ["node"], is_dir: true, out: "dist",
+        env: node_env(tc.RolldownToolchainInfo), runtime: ["node"], is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
         category: "rolldown_bundle",
     )
+    let bundle = overlay_static_dirs(ctx, raw_bundle, static_dirs)
     let command = [t.runner, "test", "--bundle", bundle, "--spec", t.spec_file] + t.opts
     return [
         DefaultInfo { outputs: [bundle] },
@@ -1296,12 +1398,13 @@ rule _rolldown_test_watch(
     screenshot: bool = false,
     static_names: Vec<str> = [],
     static_files: Vec<File> = [],
+    static_dirs: Vec<File> = [],
     mode: str = "development",
     force_raw: bool = false,
     tc: Dep = toolchain_dep("rolldown"),
-    dom: Dep = HAPPY_DOM,
+    dom: Option<Dep> = None,
 ) {
-    let t = build_test(ctx, true, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env, omit_css, screenshot, static_names, static_files, mode, tc, dom)
+    let t = build_test(ctx, true, true, false, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env, omit_css, screenshot, static_names, static_files, static_dirs, mode, tc, dom)
     let command = [t.runner, "watch-tests", "--spec", t.spec_file] + t.opts
     return [DefaultInfo { outputs: [t.spec_file] }, RunInfo { args: command, hidden: tset(items: t.bundle_inputs + t.hidden) }]
 }
@@ -1321,24 +1424,26 @@ fn rolldown_test(
     screenshot: bool = false,
     static_names: Vec<str> = [],
     static_files: Vec<str> = [],
+    static_dirs: Vec<str> = [],
     mode: str = "development",
     force_raw: bool = false,
     tc: any = toolchain_dep("rolldown"),
     visibility: Vec<str> = ["PUBLIC"],
 ) {
     let raw = force_raw || read_config("rolldown", "force_raw", "false") == "true"
+    let dom = if env == "happy-dom" { HAPPY_DOM } else { None }
     _rolldown_test(
         name: name, srcs: srcs, deps: deps, associates: associates, types: types,
         plugins: plugins, runner: runner, tsconfig: tsconfig, typecheck: typecheck,
         env: env, omit_css: omit_css, screenshot: screenshot,
-        static_names: static_names, static_files: static_files,
-        mode: mode, force_raw: raw, tc: tc, visibility: visibility,
+        static_names: static_names, static_files: static_files, static_dirs: static_dirs,
+        mode: mode, force_raw: raw, tc: tc, dom: dom, visibility: visibility,
     )
     _rolldown_test_watch(
         name: "${name}_watch", srcs: srcs, deps: deps, associates: associates, types: types,
         plugins: plugins, runner: runner, tsconfig: tsconfig, typecheck: typecheck,
         env: env, omit_css: omit_css, screenshot: screenshot,
-        static_names: static_names, static_files: static_files,
-        mode: mode, force_raw: true, tc: tc, visibility: visibility,
+        static_names: static_names, static_files: static_files, static_dirs: static_dirs,
+        mode: mode, force_raw: true, tc: tc, dom: dom, visibility: visibility,
     )
 }
