@@ -3,10 +3,10 @@
 use crate::link::expand;
 use crate::manifest::extension;
 use crate::serve::{Request, Response};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Normalizes a server base path to start and end with `/`.
 pub fn normalize_base(base: &str) -> String {
@@ -14,23 +14,29 @@ pub fn normalize_base(base: &str) -> String {
     if trimmed.is_empty() { "/".into() } else { format!("/{trimmed}/") }
 }
 
+/// One entry served by [`Site`]: generated output bytes or a file streamed from disk.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Entry {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
 /// Files that are served from a directory of the server.
 #[derive(Default)]
 pub struct Site {
     /// URL path that starts and ends with `/`.
     pub base: String,
-    /// Output path to content.
-    pub files: BTreeMap<String, Vec<u8>>,
+    /// Output path to content or disk path.
+    pub files: BTreeMap<String, Entry>,
 }
 
 impl Site {
-    /// Reads everything in `directory`.
+    /// Indexes everything in `directory` without reading file bytes into memory.
     pub fn read(directory: &Path, base: &str) -> Result<Site> {
-        let mut files = BTreeMap::new();
-        for (path, file) in expand(vec![(".".into(), directory.to_path_buf())])? {
-            let content = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
-            files.insert(path, content);
-        }
+        let files = expand(vec![(".".into(), directory.to_path_buf())])?
+            .into_iter()
+            .map(|(path, file)| (path, Entry::File(file)))
+            .collect();
         Ok(Site { base: normalize_base(base), files })
     }
 
@@ -46,9 +52,16 @@ impl Site {
                 Response::Redirect(format!("{}{}", self.base, request.query))
             };
         };
-        if let Some(content) = self.files.get(path) {
+        if let Some(entry) = self.files.get(path) {
             let is_page = extension(path) == "html";
-            return if is_page { self.page(path) } else { Response::Found(content.clone()) };
+            return if is_page {
+                self.page(path)
+            } else {
+                match entry {
+                    Entry::Bytes(content) => Response::Found(content.clone()),
+                    Entry::File(file) => Response::File(file.clone()),
+                }
+            };
         }
         let directory = path.trim_end_matches('/');
         if directory != path || path.is_empty() {
@@ -70,7 +83,10 @@ impl Site {
     }
 
     fn page(&self, path: &str) -> Response {
-        Response::Page(self.files[path].clone())
+        match &self.files[path] {
+            Entry::Bytes(content) => Response::Page(content.clone()),
+            Entry::File(file) => fs::read(file).map_or(Response::NotFound, Response::Page),
+        }
     }
 }
 
@@ -80,7 +96,7 @@ mod tests {
 
     fn site(base: &str) -> Site {
         let files = ["index.html", "app.mjs", "admin/index.html"];
-        let files = files.map(|path| (path.to_string(), path.as_bytes().to_vec()));
+        let files = files.map(|path| (path.to_string(), Entry::Bytes(path.as_bytes().to_vec())));
         Site { base: base.into(), files: files.into() }
     }
 
@@ -98,6 +114,7 @@ mod tests {
         };
         match site.respond(&request) {
             Response::Found(content) => format!("file {}", String::from_utf8(content).unwrap()),
+            Response::File(path) => format!("file {}", fs::read_to_string(path).unwrap()),
             Response::Page(content) => format!("page {}", String::from_utf8(content).unwrap()),
             Response::Redirect(to) => format!("to {to}"),
             Response::NotFound => "none".into(),

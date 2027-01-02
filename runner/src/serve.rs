@@ -2,9 +2,11 @@
 
 use crate::manifest::extension;
 use anyhow::Result;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::thread;
@@ -24,8 +26,10 @@ pub struct Request {
 }
 
 pub enum Response {
-    /// A file, whose type follows from the requested path.
+    /// A file buffered in memory, whose type follows from the requested path.
     Found(Vec<u8>),
+    /// A file streamed directly from disk, whose type follows from the requested path.
+    File(PathBuf),
     /// An HTML page, whatever the path is.
     Page(Vec<u8>),
     /// The URL to use instead.
@@ -88,16 +92,21 @@ fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Response) -> Res
         body,
         accepts_html,
     };
-    let (mut status, content_type, content) = match respond(&request) {
-        Response::Found(content) => ("200 OK", content_type(&request.path), content),
-        Response::Page(content) => ("200 OK", HTML, content),
-        Response::NotFound => ("404 Not Found", "text/plain", b"not found\n".to_vec()),
+    match respond(&request) {
+        Response::Found(content) => {
+            send_bytes(&mut stream, "200 OK", content_type(&request.path), &content, &range, is_head)
+        }
+        Response::Page(content) => send_bytes(&mut stream, "200 OK", HTML, &content, &range, is_head),
+        Response::File(path) => send_file(&mut stream, content_type(&request.path), &path, &range, is_head),
+        Response::NotFound => {
+            send_bytes(&mut stream, "404 Not Found", "text/plain", b"not found\n", &None, is_head)
+        }
         Response::Redirect(url) => {
             write!(
                 stream,
                 "HTTP/1.1 307 Temporary Redirect\r\nLocation: {url}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
             )?;
-            return Ok(());
+            Ok(())
         }
         Response::Events(events) => {
             write!(
@@ -107,36 +116,72 @@ fn answer(mut stream: TcpStream, respond: &impl Fn(&Request) -> Response) -> Res
             for event in events {
                 write!(stream, "data: {event}\n\n")?;
             }
-            return Ok(());
+            Ok(())
         }
-    };
-    let mut body = content.as_slice();
-    let mut content_range = String::new();
-    // Media players ask for parts of a file, and only allow seeking if they get them.
-    if status == "200 OK"
-        && let Some(range) = range.as_deref().and_then(|range| parse_range(range, content.len()))
-    {
-        if range.is_empty() {
-            status = "416 Range Not Satisfiable";
-            content_range = format!("Content-Range: bytes */{}\r\n", content.len());
-        } else {
-            status = "206 Partial Content";
-            content_range = format!(
-                "Content-Range: bytes {}-{}/{}\r\n",
-                range.start,
-                range.end - 1,
-                content.len()
-            );
-        }
-        body = &content[range];
     }
+}
+
+fn negotiate_range(
+    base_status: &'static str,
+    total: usize,
+    range: &Option<String>,
+) -> (&'static str, String, Range<usize>) {
+    if base_status != "200 OK" {
+        return (base_status, String::new(), 0..total);
+    }
+    let Some(span) = range.as_deref().and_then(|value| parse_range(value, total)) else {
+        return (base_status, String::new(), 0..total);
+    };
+    if span.is_empty() {
+        return ("416 Range Not Satisfiable", format!("Content-Range: bytes */{total}\r\n"), 0..0);
+    }
+    let header = format!("Content-Range: bytes {}-{}/{total}\r\n", span.start, span.end - 1);
+    ("206 Partial Content", header, span)
+}
+
+fn send_bytes(
+    stream: &mut TcpStream,
+    base_status: &'static str,
+    mime: &str,
+    content: &[u8],
+    range: &Option<String>,
+    is_head: bool,
+) -> Result<()> {
+    let (status, content_range, span) = negotiate_range(base_status, content.len(), range);
+    let body = &content[span];
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{content_range}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{content_range}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     if !is_head {
         stream.write_all(body)?;
+    }
+    Ok(())
+}
+
+fn send_file(
+    stream: &mut TcpStream,
+    mime: &str,
+    path: &Path,
+    range: &Option<String>,
+    is_head: bool,
+) -> Result<()> {
+    let Ok(mut file) = File::open(path) else {
+        return send_bytes(stream, "404 Not Found", "text/plain", b"not found\n", &None, is_head);
+    };
+    let total = file.metadata()?.len() as usize;
+    let (status, content_range, span) = negotiate_range("200 OK", total, range);
+    let len = span.len();
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\n{content_range}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+    )?;
+    if !is_head && len > 0 {
+        if span.start > 0 {
+            file.seek(SeekFrom::Start(span.start as u64))?;
+        }
+        io::copy(&mut file.take(len as u64), stream)?;
     }
     Ok(())
 }

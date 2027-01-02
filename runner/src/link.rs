@@ -99,43 +99,44 @@ pub(crate) fn prepare(root: &Path, bundle: &Bundle, registry: &Registry) -> Resu
     Ok(Prepared { host, options, plugins })
 }
 
-/// Writes linked files and the bundle's static files to `out`.
+/// Writes linked files and copies the bundle's static files to `out` without buffering them.
 pub fn write(root: &Path, bundle: &Bundle, outputs: &[Output], out: &Path) -> Result<()> {
-    fs::create_dir_all(out)?;
-    for (path, content) in files(root, bundle, outputs)? {
-        write_file(&out.join(path), content)?;
-    }
-    Ok(())
-}
-
-/// Output path to content, for linked files and the bundle's static files.
-pub(crate) fn files(
-    root: &Path,
-    bundle: &Bundle,
-    outputs: &[Output],
-) -> Result<BTreeMap<String, Vec<u8>>> {
-    let mut files: BTreeMap<_, _> = outputs
-        .iter()
-        .map(|output| (output.filename().to_string(), output.content_as_bytes().to_vec()))
-        .collect();
-    for (path, file) in static_files(root, bundle)? {
-        let content = fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+    let statics = static_files(root, bundle)?;
+    let mut names: HashSet<&str> = outputs.iter().map(Output::filename).collect();
+    for (path, _) in &statics {
         ensure!(
-            files.insert(path.clone(), content).is_none(),
+            names.insert(path.as_str()),
             "{}: static file {path} replaces an output",
             bundle.label
         );
     }
-    Ok(files)
+    fs::create_dir_all(out)?;
+    for output in outputs {
+        write_file(&out.join(output.filename()), output.content_as_bytes())?;
+    }
+    for (path, file) in statics {
+        let dest = out.join(&path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(&file, &dest)
+            .with_context(|| format!("copying {} to {}", file.display(), dest.display()))?;
+    }
+    Ok(())
 }
 
 /// Output path to file on disk, with each static directory replaced by the files inside it.
 pub(crate) fn static_files(root: &Path, bundle: &Bundle) -> Result<Vec<(String, PathBuf)>> {
-    let mut entries = Vec::with_capacity(bundle.static_files.len());
+    let mut entries = Vec::with_capacity(bundle.static_files.len() + bundle.static_dirs.len());
     for (path, file) in &bundle.static_files {
         let source = root.join(file);
         validate_output_path(path, source.is_dir())?;
         entries.push((path.clone(), source));
+    }
+    for dir in &bundle.static_dirs {
+        let source = root.join(dir);
+        validate_output_path(".", source.is_dir())?;
+        entries.push((".".into(), source));
     }
     let found = expand(entries)?;
     for (path, _) in &found {

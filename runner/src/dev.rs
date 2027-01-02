@@ -1,14 +1,14 @@
 //! Local servers for a built bundle, and for one that is linked again after every change.
 
 use crate::engine::{Engine, Event};
-use crate::link::files;
+use crate::link::static_files;
 use crate::manifest::{Bundle, Format};
 use crate::spec::{dev_base, read_bundle_spec};
 use crate::plugin::Registry;
 use crate::serve::{Request, Response, serve};
-use crate::site::{Site, normalize_base};
+use crate::site::{Entry, Site, normalize_base};
 use crate::watch::{Watcher, watch};
-use anyhow::{Context, Error, Result};
+use anyhow::{Context, Error, Result, ensure};
 use clap::Args;
 use rolldown_common::{ClientHmrUpdate, HmrUpdate, Output};
 use serde_json::json;
@@ -110,8 +110,8 @@ fn serve_dev(
     })
 }
 
-/// Output path to content.
-type Files = BTreeMap<String, Vec<u8>>;
+/// Output path to content or disk path.
+type Files = BTreeMap<String, Entry>;
 
 struct Server {
     root: PathBuf,
@@ -202,7 +202,19 @@ impl Watcher for Server {
             Event::Added(outputs) => state.add(&outputs),
             Event::Linked(linked) => {
                 match linked.and_then(|linked| {
-                    Ok((files(&self.root, bundle, &linked.outputs)?, linked.has_dynamic_styles))
+                    let mut entries: Files = linked
+                        .outputs
+                        .iter()
+                        .map(|o| (o.filename().to_string(), Entry::Bytes(o.content_as_bytes().to_vec())))
+                        .collect();
+                    for (path, file) in static_files(&self.root, bundle)? {
+                        ensure!(
+                            entries.insert(path.clone(), Entry::File(file)).is_none(),
+                            "{}: static file {path} replaces an output",
+                            bundle.label
+                        );
+                    }
+                    Ok((entries, linked.has_dynamic_styles))
                 }) {
                     Ok((files, has_dynamic_styles)) => state.update(files, has_dynamic_styles),
                     Err(error) => state.fail(&error),
@@ -222,9 +234,9 @@ impl State {
             match update {
                 HmrUpdate::Patch(patch) if !self.has_dynamic_styles => {
                     let url = format!("{}{}", self.site.base, patch.filename);
-                    self.site.files.insert(patch.filename, patch.code.into_bytes());
+                    self.site.files.insert(patch.filename, Entry::Bytes(patch.code.into_bytes()));
                     if let (Some(file), Some(map)) = (patch.sourcemap_filename, patch.sourcemap) {
-                        self.site.files.insert(file, map.into_bytes());
+                        self.site.files.insert(file, Entry::Bytes(map.into_bytes()));
                     }
                     let edit = json!({ "edit": { "url": url, "changed": patch.changed_ids } });
                     self.pages.get(&page).map(|sender| sender.send(edit.to_string()));
@@ -240,9 +252,9 @@ impl State {
 
     fn add(&mut self, outputs: &[Output]) {
         self.site.files.extend(
-            outputs
-                .iter()
-                .map(|output| (output.filename().to_string(), output.content_as_bytes().to_vec())),
+            outputs.iter().map(|output| {
+                (output.filename().to_string(), Entry::Bytes(output.content_as_bytes().to_vec()))
+            }),
         );
     }
 

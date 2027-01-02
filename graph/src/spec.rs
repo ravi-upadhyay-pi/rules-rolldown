@@ -334,8 +334,12 @@ fn normalize_bundle(root: &mut Map<String, Value>) -> Result<()> {
         Some(raw) => normalize_plugins(&label, Some("bundle"), raw)?,
         None => Vec::new(),
     };
+    let has_static_dirs_flag =
+        root.remove("has_static_dirs").as_ref().and_then(Value::as_bool).unwrap_or(false);
     if dev {
-        apply_dev_plugins(&mut plugins, &label, &static_files);
+        let has_static_dirs = has_static_dirs_flag
+            || root.get("static_dirs").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+        apply_dev_plugins(&mut plugins, &label, &static_files, has_static_dirs);
     }
     root.insert("plugins".into(), Value::Array(plugins));
     let single_file = root.get("single_file").and_then(Value::as_bool).unwrap_or(false);
@@ -614,7 +618,12 @@ fn build_html_options(
     Ok((options, templates))
 }
 
-fn apply_dev_plugins(plugins: &mut Vec<Value>, label: &str, static_files: &Map<String, Value>) {
+fn apply_dev_plugins(
+    plugins: &mut Vec<Value>,
+    label: &str,
+    static_files: &Map<String, Value>,
+    has_static_dirs: bool,
+) {
     if let Some(html) = plugins.iter_mut().find(|p| p.get("name").and_then(Value::as_str) == Some("html")) {
         if let Some(opts) = html.get_mut("options").and_then(Value::as_object_mut)
             && opts.get("public_path").and_then(Value::as_str).is_some_and(|p| p.contains("//"))
@@ -623,7 +632,8 @@ fn apply_dev_plugins(plugins: &mut Vec<Value>, label: &str, static_files: &Map<S
         }
         return;
     }
-    if static_files.contains_key("index.html") || static_files.contains_key(".") {
+    if has_static_dirs || static_files.contains_key("index.html") || static_files.contains_key(".")
+    {
         return;
     }
     plugins.push(json!({
