@@ -1,7 +1,7 @@
 //! The dev server links again after edits, and tells the page.
 
 use anyhow::Result;
-use rules_rolldown::dev::{Address, dev};
+use rules_rolldown::dev::dev_with_listener;
 use rules_rolldown::plugin::rolldown::{HookAddonArgs, HookInjectionOutputReturn, HookUsage};
 use rules_rolldown::plugin::{BundleContext, BundlePlugin, HostContext, LibraryPlugin, Registry};
 use serde::Deserialize;
@@ -46,15 +46,14 @@ fn spec(project: &Project) -> Value {
 
 /// Starts the dev server and returns its port. It runs until the test process exits.
 fn start(project: &Project) -> u16 {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let address = Address { base: "/".into(), host: "127.0.0.1".into(), port };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
     let root = project.root().to_path_buf();
     let spec_file = root.join("dev.json");
     fs::write(&spec_file, spec(project).to_string()).unwrap();
-    thread::spawn(move || dev(&root, &spec_file, &registry(), &address).unwrap());
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        thread::sleep(Duration::from_millis(10));
-    }
+    thread::spawn(move || {
+        dev_with_listener(&root, &spec_file, &registry(), listener, "/").unwrap();
+    });
     port
 }
 

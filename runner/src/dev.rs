@@ -66,11 +66,34 @@ pub fn dev(root: &Path, spec: &Path, registry: &Registry, address: &Address) -> 
     let base = if address.base == "/" { dev_base(&bundle) } else { address.base.clone() };
     let address = Address { base: base.clone(), host: address.host.clone(), port: address.port };
     let listener = address.listen(&bundle.label)?;
+    serve_dev(root, spec, registry, listener, bundle, &base)
+}
+
+/// Serves the bundle on an already-bound `listener`, avoiding ephemeral port races.
+pub fn dev_with_listener(
+    root: &Path,
+    spec: &Path,
+    registry: &Registry,
+    listener: TcpListener,
+    base: &str,
+) -> Result<()> {
+    let bundle = read_bundle_spec(spec)?;
+    serve_dev(root, spec, registry, listener, bundle, base)
+}
+
+fn serve_dev(
+    root: &Path,
+    spec: &Path,
+    registry: &Registry,
+    listener: TcpListener,
+    bundle: Bundle,
+    base: &str,
+) -> Result<()> {
     let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis();
     let state = State {
         started,
         engine: None,
-        site: Site { base: normalize_base(&base), ..Site::default() },
+        site: Site { base: normalize_base(base), ..Site::default() },
         styles: Files::new(),
         builds: 0,
         error: None,
