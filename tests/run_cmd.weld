@@ -1,4 +1,6 @@
 // Materializes a target's RunInfo command line as a space-separated file and forwards its hidden inputs to tests.
+load("//rules:defs.weld", rolldown)
+
 const JOIN_ARGS_SCRIPT = """
 import fs from "node:fs";
 const [manifestPath, outPath] = process.argv.slice(2);
@@ -6,16 +8,10 @@ const args = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 fs.writeFileSync(outPath, args.join(" "));
 """
 
-rule run_cmd(target: Dep) {
+rule run_cmd(target: Dep, node: Dep = rolldown.DEFAULT_NODE) {
     let manifest = ctx.actions.write_json(out: "${ctx.name}.args.json", content: target.RunInfo.args, with_inputs: true)
     let script = ctx.actions.write(out: "${ctx.name}.join.mjs", content: JOIN_ARGS_SCRIPT)
-    let cmd_file = ctx.actions.run(
-        runtime: ["node"],
-        cmd: ["node", script, manifest, "$(out)"],
-        env: { PATH: "/usr/bin:/bin", HOME: "$(scratch)/home" },
-        inputs: [manifest, script],
-        out: "${ctx.name}.cmd",
-    )
+    let cmd_file = rolldown.run_node_script(ctx, node, script, manifest, [], "${ctx.name}.cmd")
     return [DefaultInfo { outputs: [cmd_file] }, RunInfo { args: target.RunInfo.args, hidden: target.RunInfo.hidden }]
 }
 

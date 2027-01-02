@@ -12,6 +12,7 @@ const STOCK_RUNNER = "@rules_rolldown//cli:rolldown-runner"
 const TYPECHECKER = "@rules_rolldown//typecheck:rolldown-typecheck"
 const HAPPY_DOM = "@rules_rolldown//happy_dom:happy_dom"
 const NPM_TOOL = "@rules_rolldown//npm:rolldown-npm"
+const DEFAULT_NODE = "@third_party//node:node"
 
 const STAGE_DIR_SCRIPT = """
 import fs from "node:fs";
@@ -342,17 +343,22 @@ rule tsconfig(
     return [DefaultInfo {}, TsConfigInfo { options: options }]
 }
 
-rule _runner_main(plugins: Vec<Dep> = []) {
+fn run_node_script(ctx, node: Dep, script: Artifact, manifest: Artifact, inputs: Vec<Artifact>, out: str, is_dir: bool = false) -> Artifact {
+    let bin = node.RunInfo.args[0]
+    return ctx.actions.run(
+        cmd: [bin, script, manifest, "$(out)"],
+        env: { HOME: "$(scratch)/home" },
+        inputs: [bin, manifest, script] + inputs,
+        is_dir: is_dir,
+        out: out,
+    )
+}
+
+rule _runner_main(plugins: Vec<Dep> = [], node: Dep = DEFAULT_NODE) {
     let crates = [p.RolldownPluginInfo.crate_name for p in plugins]
     let manifest = ctx.actions.write_json(out: "crates.json", content: crates)
     let script = ctx.actions.write(out: "gen_main.mjs", content: RUNNER_MAIN_SCRIPT)
-    let main = ctx.actions.run(
-        runtime: ["node"],
-        cmd: ["node", script, manifest, "$(out)"],
-        env: { PATH: "/usr/bin:/bin", HOME: "$(scratch)/home" },
-        inputs: [manifest, script],
-        out: "main.rs",
-    )
+    let main = run_node_script(ctx, node, script, manifest, [], "main.rs")
     return [DefaultInfo { outputs: [main] }]
 }
 
@@ -419,13 +425,14 @@ fn rolldown_toolchain(
     if plugins != [] {
         rolldown_runner(name: "${name}_runner", plugins: plugins)
     }
-    let resolved_path = if node_path != None { node_path } else { if node == None { "node" } else { "" } }
+    let resolved_node = if node != None { node } else { if node_path == None { read_config("rolldown", "node", DEFAULT_NODE) } else { None } }
+    let resolved_path = if node_path != None { node_path } else { "" }
     _rolldown_toolchain(
         name: name,
         toolchain_type: "rolldown",
         default_tsconfig: default_tsconfig,
         default_typecheck: default_typecheck,
-        node: node,
+        node: resolved_node,
         node_path: resolved_path,
         runner: resolved_runner,
         stock_runner: stock_runner,
@@ -609,6 +616,7 @@ rule rolldown_npm_lib(
     package_name: str = "",
     deps: Vec<Dep> = [],
     exports: Map<str, str> = {},
+    node: Dep = DEFAULT_NODE,
 ) {
     if pkg != None {
         let info = pkg.NpmPackageInfo
@@ -626,7 +634,7 @@ rule rolldown_npm_lib(
             },
         ]
     }
-    let dir = if pkg_dir != None { pkg_dir.outputs[0] } else { stage_npm_dir(ctx, package_json, srcs) }
+    let dir = if pkg_dir != None { pkg_dir.outputs[0] } else { stage_npm_dir(ctx, node, package_json, srcs) }
     let id = ctx.label.raw_target
     let name = if package_name != "" { package_name } else { ctx.name }
     let dep_entries = [{ "id": d.RolldownInfo.id, "name": d.RolldownInfo.name } for d in deps]
@@ -656,7 +664,7 @@ fn npm_spec_of(entry) {
     }
 }
 
-fn stage_npm_dir(ctx, package_json: Option<File>, srcs: Vec<File>) -> Artifact {
+fn stage_npm_dir(ctx, node: Dep, package_json: Option<File>, srcs: Vec<File>) -> Artifact {
     if package_json == None { fail("rolldown_npm_lib requires `pkg`, `pkg_dir`, or `package_json`") }
     let manifest = ctx.actions.write_json(
         out: "npm_dir.manifest.json",
@@ -669,14 +677,7 @@ fn stage_npm_dir(ctx, package_json: Option<File>, srcs: Vec<File>) -> Artifact {
         with_inputs: true,
     )
     let script = ctx.actions.write(out: "stage_npm_dir.mjs", content: STAGE_DIR_SCRIPT)
-    return ctx.actions.run(
-        runtime: ["node"],
-        cmd: ["node", script, manifest, "$(out)"],
-        env: { PATH: "/usr/bin:/bin", HOME: "$(scratch)/home" },
-        inputs: [manifest, script, package_json] + srcs,
-        is_dir: true,
-        out: "package",
-    )
+    return run_node_script(ctx, node, script, manifest, [package_json] + srcs, "package", true)
 }
 
 test_rule npm_lock_test(lockfile: File, generated: File, npm_tool: Dep = NPM_TOOL) {
@@ -735,6 +736,10 @@ fn node_arg(tc) {
 
 fn node_env(tc) -> Map<str, str> {
     return if tc.node_artifact != None { {} } else { { PATH: DEFAULT_PATH } }
+}
+
+fn node_runtime(tc) -> Vec<str> {
+    return if tc.node_artifact != None { [] } else { ["node"] }
 }
 
 fn src_entry(ctx, f: Artifact) {
@@ -866,7 +871,7 @@ fn run_imports_check(ctx, runner, tc, spec, srcs: Vec<Artifact>, plugins, dep_in
     let check_json = ctx.actions.write_json(out: "check.json", content: content, with_inputs: true)
     let compiled_inputs = if compiled_dev != None { [compiled_dev, compiled_prod] } else { [] }
     let plugin_inputs = if compiled_dev != None { [] } else { plugin_artifacts(plugins, tc) }
-    let check_runtime = if has_custom(plugins) && compiled_dev == None { ["node"] } else { [] }
+    let check_runtime = if has_custom(plugins) && compiled_dev == None { node_runtime(tc) } else { [] }
     return ctx.actions.run(
         cmd: [runner, "check", "--spec", check_json, "--out", "$(out)"],
         inputs: [runner, check_json] + srcs + plugin_inputs + compiled_inputs,
@@ -948,8 +953,9 @@ rule rolldown_lib(
     let chosen_runner = pick_runner(runner, chain, custom)
     let compile_spec = if prebundle { ctx.actions.write_json(out: "compile.json", content: spec, with_inputs: true) } else { None }
     let compile_inputs = [chosen_runner, compile_spec] + srcs + plugin_artifacts(plugin_infos, chain)
-    let dev_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "development", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: ["node"], is_dir: true, out: "development", category: "rolldown_compile", identifier: "development") } else { None }
-    let prod_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "production", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: ["node"], is_dir: true, out: "production", category: "rolldown_compile", identifier: "production") } else { None }
+    let compile_runtime = if custom { node_runtime(chain) } else { [] }
+    let dev_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "development", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: compile_runtime, is_dir: true, out: "development", category: "rolldown_compile", identifier: "development") } else { None }
+    let prod_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "production", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: compile_runtime, is_dir: true, out: "production", category: "rolldown_compile", identifier: "production") } else { None }
     let info = library_info(
         spec,
         typed_spec_for(ctx, spec, srcs, module_types),
@@ -1062,7 +1068,7 @@ fn build_bundle(ctx, raw: bool, dev: bool, watch: bool, entry, entry_names, entr
     let spec_file = ctx.actions.write_json(out: if dev { "watched.json" } else { "bundle.json" }, content: spec, with_inputs: true)
     let watch_dirs = if watch { static_dirs } else { [] }
     let inputs = tset(items: [chosen_runner, spec_file] + linked.artifacts + plugin_artifacts(plugin_infos, chain) + static_files + watch_dirs)
-    return { "runner": chosen_runner, "spec_file": spec_file, "inputs": inputs, "names": names, "has_html": has_html_plugin(plugin_infos), "env": node_env(chain) }
+    return { "runner": chosen_runner, "spec_file": spec_file, "inputs": inputs, "names": names, "has_html": has_html_plugin(plugin_infos), "env": node_env(chain), "runtime": if needs_custom { node_runtime(chain) } else { [] } }
 }
 
 fn overlay_static_dirs(ctx, raw_out: Artifact, static_dirs: Vec<File>) -> Artifact {
@@ -1103,7 +1109,7 @@ rule _rolldown_bundle(
     let raw_out = ctx.actions.run(
         cmd: [b.runner, "bundle", "--spec", b.spec_file, "--out", "$(out)"],
         inputs: b.inputs,
-        env: b.env, runtime: ["node"], is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
+        env: b.env, runtime: b.runtime, is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
         category: "rolldown_bundle",
     )
     let out = overlay_static_dirs(ctx, raw_out, static_dirs)
@@ -1144,7 +1150,7 @@ rule _rolldown_dev(
     let raw_out = ctx.actions.run(
         cmd: [b.runner, "bundle", "--spec", b.spec_file, "--out", "$(out)"],
         inputs: b.inputs,
-        env: b.env, runtime: ["node"], is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
+        env: b.env, runtime: b.runtime, is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
         category: "rolldown_bundle",
     )
     let out = overlay_static_dirs(ctx, raw_out, static_dirs)
@@ -1333,7 +1339,7 @@ fn build_test(ctx, raw: bool, watch: bool, with_validations: bool, srcs, deps, a
     let hidden = [chosen_runner, spec_file] +
         (if env_name != "browser" && chain.node_artifact != None { [chain.node_artifact] } else { [] }) +
         (if env_name == "happy-dom" { [dom_js] } else { [] })
-    let runtimes = if env_name == "browser" { ["chrome"] } else { if chain.node_artifact != None { [] } else { ["node"] } }
+    let runtimes = if env_name == "browser" { ["chrome"] } else { node_runtime(chain) }
     let env = if env_name == "browser" || chain.node_artifact == None { { PATH: DEFAULT_PATH } } else { {} }
     let validations = if with_validations {
         [run_imports_check(ctx, chosen_runner, chain, lib_spec, srcs, lib_plugins, dep_infos, associate_ids, allow_node)] +
@@ -1371,7 +1377,7 @@ test_rule _rolldown_test(
     let raw_bundle = ctx.actions.run(
         cmd: [t.runner, "bundle", "--spec", t.spec_file, "--out", "$(out)"],
         inputs: t.bundle_inputs,
-        env: node_env(tc.RolldownToolchainInfo), runtime: ["node"], is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
+        env: node_env(tc.RolldownToolchainInfo), runtime: node_runtime(tc.RolldownToolchainInfo), is_dir: true, out: if static_dirs == [] { "dist" } else { "_dist" },
         category: "rolldown_bundle",
     )
     let bundle = overlay_static_dirs(ctx, raw_bundle, static_dirs)

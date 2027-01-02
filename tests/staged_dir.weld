@@ -1,4 +1,5 @@
 // Stages source files into a single directory artifact preserving package-relative paths.
+load("//rules:defs.weld", rolldown)
 
 const STAGE_SCRIPT = """
 import fs from "node:fs";
@@ -16,7 +17,7 @@ for (const entry of m.files) {
 }
 """
 
-rule staged_dir(srcs: Vec<File>, strip_prefix: str = "") {
+rule staged_dir(srcs: Vec<File>, strip_prefix: str = "", node: Dep = rolldown.DEFAULT_NODE) {
     let strip = if strip_prefix != "" {
         strip_prefix
     } else {
@@ -31,13 +32,6 @@ rule staged_dir(srcs: Vec<File>, strip_prefix: str = "") {
         with_inputs: true,
     )
     let script = ctx.actions.write(out: "${ctx.name}.stage.mjs", content: STAGE_SCRIPT)
-    let out = ctx.actions.run(
-        runtime: ["node"],
-        cmd: ["node", script, manifest, "$(out)"],
-        env: { PATH: "/usr/bin:/bin", HOME: "$(scratch)/home" },
-        inputs: [manifest, script] + srcs,
-        is_dir: true,
-        out: ctx.name,
-    )
+    let out = rolldown.run_node_script(ctx, node, script, manifest, srcs, ctx.name, true)
     return [DefaultInfo { outputs: [out] }]
 }
