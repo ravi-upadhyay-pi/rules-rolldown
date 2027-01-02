@@ -1,0 +1,37 @@
+// Stages source files into a single directory artifact preserving package-relative paths.
+load("//rules:defs.weld", rolldown)
+
+const STAGE_SCRIPT = """
+import fs from "node:fs";
+import path from "node:path";
+const [manifestPath, outDir] = process.argv.slice(2);
+const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+fs.mkdirSync(outDir, { recursive: true });
+for (const entry of m.files) {
+  const rel = m.strip && entry.short_path.startsWith(m.strip)
+    ? entry.short_path.slice(m.strip.length)
+    : entry.short_path;
+  const dst = path.join(outDir, rel);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.copyFileSync(entry.file, dst);
+}
+"""
+
+rule staged_dir(srcs: Vec<File>, strip_prefix: str = "", node: Dep = rolldown.DEFAULT_NODE) {
+    let strip = if strip_prefix != "" {
+        strip_prefix
+    } else {
+        if ctx.label.package == "" { "" } else { "${ctx.label.package}/" }
+    }
+    let manifest = ctx.actions.write_json(
+        out: "${ctx.name}.manifest.json",
+        content: {
+            "strip": strip,
+            "files": [{ "short_path": s.short_path, "file": s } for s in srcs],
+        },
+        with_inputs: true,
+    )
+    let script = ctx.actions.write(out: "${ctx.name}.stage.mjs", content: STAGE_SCRIPT)
+    let out = rolldown.run_node_script(ctx, node, script, manifest, srcs, ctx.name, true)
+    return [DefaultInfo { outputs: [out] }]
+}

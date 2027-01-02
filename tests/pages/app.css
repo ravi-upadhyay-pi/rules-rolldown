@@ -1,0 +1,4 @@
+.app {
+  /* Wins over `.box` only because it comes later. */
+  color: rgb(2, 2, 2);
+}

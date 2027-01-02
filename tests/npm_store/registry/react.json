@@ -1,0 +1,14 @@
+{
+  "name": "react",
+  "dist-tags": {
+    "latest": "19.1.0"
+  },
+  "versions": {
+    "19.1.0": {
+      "dist": {
+        "tarball": "../npm/registry/react-19.1.0.tgz",
+        "integrity": "sha512-AD4hpMfev/YvNjXvouRI3J64VuGCpHhGr6239DLjJ/HOH5gVhWq6dZumuVN4GhyuAHDpeeYjk+ZbfLuWWxpWIw=="
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-"""Reads the package list written by `rolldown-runner npm-lock`."""
+"""Reads the package list written by `rolldown-npm lock`."""
 
 def npm_transitive(packages, key):
     """Keys of `key` and everything it depends on, tolerating dependency cycles."""
@@ -15,7 +15,3 @@ def npm_transitive(packages, key):
                     found.append(dep)
         frontier = found
     return list(seen)
-
-def npm_repo_name(hub, key):
-    """Repository name for one package's tarball."""
-    return hub + "__" + key.replace("@", "_at_").replace("/", "__").replace("+", "_")

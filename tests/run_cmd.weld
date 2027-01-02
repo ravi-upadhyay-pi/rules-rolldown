@@ -1,0 +1,30 @@
+// Materializes a target's RunInfo command line as a space-separated file and forwards its hidden inputs to tests.
+load("//rules:defs.weld", rolldown)
+
+const JOIN_ARGS_SCRIPT = """
+import fs from "node:fs";
+const [manifestPath, outPath] = process.argv.slice(2);
+const args = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+fs.writeFileSync(outPath, args.join(" "));
+"""
+
+rule run_cmd(target: Dep, node: Dep = rolldown.DEFAULT_NODE) {
+    let manifest = ctx.actions.write_json(out: "${ctx.name}.args.json", content: target.RunInfo.args, with_inputs: true)
+    let script = ctx.actions.write(out: "${ctx.name}.join.mjs", content: JOIN_ARGS_SCRIPT)
+    let cmd_file = rolldown.run_node_script(ctx, node, script, manifest, [], "${ctx.name}.cmd")
+    return [DefaultInfo { outputs: [cmd_file] }, RunInfo { args: target.RunInfo.args, hidden: target.RunInfo.hidden }]
+}
+
+test_rule run_cmd_test(
+    bin: Dep,
+    cmds: Vec<Dep>,
+    data: Vec<File> = [],
+    test_env: Map<str, Cmd> = {},
+    runtime: Vec<str> = [],
+) {
+    let extra = tset(children: [c.RunInfo.hidden for c in cmds])
+    return [
+        DefaultInfo { outputs: bin.outputs },
+        TestInfo { command: [bin.outputs[0]], env: test_env, hidden: tset(items: data + extra), runtime: runtime },
+    ]
+}

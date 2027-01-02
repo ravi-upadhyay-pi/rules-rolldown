@@ -1,9 +1,4 @@
-/bazel-*
-/buck-out/
-/target/
-/crates/target/
+weld-out/
+.weld.local
 *.swp
 .DS_Store
-__pycache__/
-*.pyc
-/MODULE.bazel.lock

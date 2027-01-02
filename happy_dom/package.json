@@ -1,0 +1,8 @@
+{
+  "name": "happy-dom-setup",
+  "private": true,
+  "dependencies": {
+    "@types/node": "^26.6.12",
+    "happy-dom": "^20.14.6"
+  }
+}

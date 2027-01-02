@@ -1,0 +1,129 @@
+use anyhow::{Context, Result, ensure};
+use clap::{Args, Parser, Subcommand};
+use rolldown_npm::add::add;
+use rolldown_npm::packages::Packages;
+use rolldown_npm::registry::Registry;
+use rolldown_npm::{digest, lockfile, store};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// Manages npm packages as build targets.
+#[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Adds packages and their dependencies to a store.
+    Add {
+        /// Packages such as `react`, `react@19`, or `@scope/name@^1.2`.
+        #[arg(required = true)]
+        packages: Vec<String>,
+        #[command(flatten)]
+        store: StoreArgs,
+        /// Registry URL, or a directory of saved metadata.
+        #[arg(long, default_value = "https://registry.npmjs.org")]
+        registry: String,
+    },
+    /// Copies every package in a lockfile into a store.
+    Sync {
+        /// pnpm-lock.yaml or package-lock.json.
+        #[arg(long)]
+        lockfile: PathBuf,
+        #[command(flatten)]
+        store: StoreArgs,
+    },
+    /// Converts a lockfile for `npm_packages`, without creating a store.
+    Lock {
+        /// pnpm-lock.yaml or package-lock.json.
+        lockfile: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Fails if `out` is outdated instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
+}
+
+#[derive(Args)]
+struct StoreArgs {
+    /// Store directory.
+    #[arg(long, default_value = "npm")]
+    dir: PathBuf,
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command) -> Result<()> {
+    match command {
+        Command::Add { packages: requests, store: StoreArgs { dir }, registry } => {
+            let index = dir.join(store::INDEX);
+            let mut packages =
+                if index.exists() { Packages::read(&index)? } else { Packages::default() };
+            let registry = Registry::new(&registry);
+            let locate = |tarball: &str| match &registry {
+                Registry::Http(_) => Ok(tarball.to_string()),
+                Registry::Directory(directory) => local_url(&dir, &directory.join(tarball)),
+            };
+            add(&mut packages, &registry, &requests, &locate)?;
+            digest::populate(&mut packages, None, &|url| digest::fetch(&dir, url))?;
+            store::write(&dir, &store::label(&env::current_dir()?, &dir)?, &packages)
+        }
+        Command::Sync { lockfile, store: StoreArgs { dir } } => {
+            let existing = digest::read_existing(&dir.join(store::INDEX));
+            let mut packages = lockfile::read(&lockfile)?;
+            let base = lockfile.parent().unwrap_or(Path::new("")).to_path_buf();
+            for package in packages.packages.values_mut() {
+                if let Some(file) = package.url.strip_prefix("file:") {
+                    package.url = local_url(&dir, &base.join(file))?;
+                }
+            }
+            digest::populate(&mut packages, existing.as_ref(), &|url| digest::fetch(&dir, url))?;
+            store::write(&dir, &store::label(&env::current_dir()?, &dir)?, &packages)
+        }
+        Command::Lock { lockfile, out, check } => {
+            let mut packages = lockfile::read(&lockfile)?;
+            let directory = |file: &Path| file.parent().unwrap_or(Path::new("")).to_path_buf();
+            let base = directory(&out);
+            lockfile::rebase_files(&mut packages, &directory(&lockfile), &base)?;
+            if !check {
+                let existing = digest::read_existing(&out);
+                let fetch = |url: &str| digest::fetch(&base, url);
+                digest::populate(&mut packages, existing.as_ref(), &fetch)?;
+                return fs::write(&out, packages.to_json()?)
+                    .with_context(|| format!("writing {}", out.display()));
+            }
+            let current =
+                fs::read_to_string(&out).with_context(|| format!("reading {}", out.display()))?;
+            ensure!(
+                digest::check_lock(&mut packages, &current)?,
+                "{} is outdated; run `rolldown-npm lock {} --out {}`",
+                out.display(),
+                lockfile.display(),
+                out.display()
+            );
+            Ok(())
+        }
+    }
+}
+
+/// A `file:` URL for a tarball kept inside the store.
+fn local_url(store: &Path, tarball: &Path) -> Result<String> {
+    fs::create_dir_all(store)?;
+    let tarball = fs::canonicalize(tarball).with_context(|| tarball.display().to_string())?;
+    let relative = tarball.strip_prefix(fs::canonicalize(store)?).ok();
+    let relative = relative.context("local tarballs must be inside the store directory")?;
+    Ok(format!("file:{}", relative.display()))
+}

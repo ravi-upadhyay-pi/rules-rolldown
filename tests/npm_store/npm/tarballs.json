@@ -10,6 +10,9 @@
       "name": "@demo/clock",
       "version": "1.2.0",
       "integrity": "sha512-WSsknag7aDR60Ce3TY6kXurFWjKBqXbbw7jaGo8QCBZlzTrH3cCVqAy+RBa0jziG6Le3mXFDXq4RQGpgO0TLAA==",
+      "sha256": "2ff37b958cca402f3cafde4f827349ebaf5b4f93a151daf3600572ad5547d8d9",
+      "size_bytes": 247,
+      "strip_prefix": "package",
       "url": "file:registry/clock-1.2.0.tgz",
       "deps": {
         "ms": "ms@2.1.3"
@@ -19,6 +22,9 @@
       "name": "ms",
       "version": "2.1.3",
       "integrity": "sha512-YBXer8cN8mEooinbPct5WEMzhykkYb1QtNAip5A1GAreDxcMdViqKuXBAc0eIPMuB+HvgxycJN7OxNf6omTLfQ==",
+      "sha256": "d535b820c43f10437ef28201d90ed90f17b370bbc50f460f6274847b9b2bbfb4",
+      "size_bytes": 193,
+      "strip_prefix": "package",
       "url": "file:registry/ms-2.1.3.tgz",
       "deps": {}
     },
@@ -26,6 +32,9 @@
       "name": "ms",
       "version": "3.0.0",
       "integrity": "sha512-a/DXg1SkdYVMs2cfec/iOLBzAW5GFaL4Y0IuCxIlm8wP7U7JdeSCrfqh84/ylviPAu2S0tY7e33lDrAY9tXJdA==",
+      "sha256": "00a3ac6ff3d01fd82a9f048931cac79a7826b0bbcd9501e050eb62c93e427527",
+      "size_bytes": 194,
+      "strip_prefix": "package",
       "url": "file:registry/ms-3.0.0.tgz",
       "deps": {}
     },
@@ -33,6 +42,9 @@
       "name": "react-dom",
       "version": "19.1.0",
       "integrity": "sha512-zR7MjzxxGZ1wVYhKzrMNTQD8ubYUPQabfgGVVncS9f2BfaYYBKaRg5KpupSPNWOJptei6TmJ148AL7+xnq5M7A==",
+      "sha256": "1efa0b80d444bf44f20cf2f93c1975526e34331b1254b513d00e8d70b86b40d4",
+      "size_bytes": 541,
+      "strip_prefix": "package",
       "url": "file:registry/react-dom-19.1.0.tgz",
       "deps": {
         "react": "react@19.1.0",
@@ -46,6 +58,9 @@
       "name": "react",
       "version": "19.1.0",
       "integrity": "sha512-AD4hpMfev/YvNjXvouRI3J64VuGCpHhGr6239DLjJ/HOH5gVhWq6dZumuVN4GhyuAHDpeeYjk+ZbfLuWWxpWIw==",
+      "sha256": "1f1a92d230697dd9240d1bc3c9e4d41c62b7319f0fe42ce87b1082222673e991",
+      "size_bytes": 359,
+      "strip_prefix": "package",
       "url": "file:registry/react-19.1.0.tgz",
       "deps": {}
     },
@@ -53,6 +68,9 @@
       "name": "scheduler",
       "version": "0.26.0",
       "integrity": "sha512-eEeQhK47HgDTzOuaXr+QFeukRxAI1JIP5LrWVtWxzgrQKdW8CXHChRVkZ7cPkNRckxCEjjTGa6XXRWsZic5eZQ==",
+      "sha256": "323bf9ded224dca9cc2985a22ee3923b2ea9c5ee4b34be1022121d6b5f0b3e60",
+      "size_bytes": 219,
+      "strip_prefix": "package",
       "url": "file:registry/scheduler-0.26.0.tgz",
       "deps": {}
     }
