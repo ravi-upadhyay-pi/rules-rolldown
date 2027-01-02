@@ -369,6 +369,7 @@ fn rolldown_runner(name: str, plugins: Vec<str> = [], deps: Vec<str> = [], visib
         name: name,
         root: ":$main_name",
         edition: "2024",
+        flags: ["-C", "strip=symbols"],
         deps: runner_deps(plugins + deps),
         visibility: visibility,
     )

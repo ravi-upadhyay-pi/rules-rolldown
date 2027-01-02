@@ -13,6 +13,7 @@ rust.binary(
     root: "src/main.rs",
     srcs: ["src/main.rs"],
     edition: "2024",
+    flags: ["-C", "strip=symbols"],
     deps: [":typecheck"],
     visibility: ["PUBLIC"],
 )
