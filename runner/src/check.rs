@@ -1,13 +1,17 @@
 //! Checks a library's imports against its declared dependencies without reading their files.
 
-use crate::compile::{Content, Imports as CompileImports, Purpose, compile_library, parse_imports};
+use crate::compile::{
+    Content, Imports as CompileImports, Purpose, compile_code_for_check, compile_library,
+    parse_imports, read_compiled_for_check,
+};
 use crate::css;
 use crate::link::is_runtime_helper;
 use crate::manifest::{
     CheckSpec, Library, Loader, Mode, Platform, is_declaration, matches_virtual,
 };
-use crate::plugin::Registry;
+use crate::plugin::{Module, Registry};
 use crate::resolve::{Graph, Target, is_relative, split_specifier};
+use crate::tsconfig::Jsx;
 use anyhow::{Context, Result, ensure};
 use nodejs_built_in_modules::is_nodejs_builtin_module;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -18,10 +22,24 @@ use std::path::Path;
 ///
 /// An import that only names types may also come from `types` or from an ambient declaration.
 pub fn check(root: &Path, spec: CheckSpec, registry: &Registry) -> Result<()> {
-    let CheckSpec { library, associates, allow_node_builtins, mut libraries, packages } = spec;
+    let CheckSpec {
+        library,
+        associates,
+        allow_node_builtins,
+        mut libraries,
+        packages,
+        compiled_dev,
+        compiled_prod,
+    } = spec;
     let id = library.id.clone();
-    let Collected { imports, ambient_modules, files } =
-        collect_imports(root, &library, registry).with_context(|| id.clone())?;
+    let Collected { imports, ambient_modules, files } = collect_imports(
+        root,
+        &library,
+        compiled_dev.as_deref(),
+        compiled_prod.as_deref(),
+        registry,
+    )
+    .with_context(|| id.clone())?;
     libraries.insert(0, library);
     let graph = Graph::new(libraries, packages, &associates)?;
     let library = &graph.libraries[0];
@@ -125,11 +143,27 @@ struct Collected {
     files: BTreeSet<(String, String)>,
 }
 
-/// Collects imports from both compiled modes, and those that only name types from the code that
-/// plugins produced, together with the library's ambient modules.
-///
-/// The original sources are not parsed, as plugins may load files in a syntax of their own.
-fn collect_imports(root: &Path, library: &Library, registry: &Registry) -> Result<Collected> {
+/// Only `react-jsx` and plugins restricted to one mode change compiled imports across modes.
+fn modes_to_check(library: &Library) -> &'static [Mode] {
+    let mode_scoped_plugin = library.plugins.iter().any(|used| {
+        !used.modes.contains(&Mode::Development) || !used.modes.contains(&Mode::Production)
+    });
+    if library.tsconfig.jsx == Jsx::ReactJsx || mode_scoped_plugin {
+        &Mode::ALL
+    } else {
+        &[Mode::Development]
+    }
+}
+
+/// Collects imports from compiled modes that can differ, plus type-only imports and ambient
+/// modules. Reuses precompiled directories when provided.
+fn collect_imports(
+    root: &Path,
+    library: &Library,
+    compiled_dev: Option<&Path>,
+    compiled_prod: Option<&Path>,
+    registry: &Registry,
+) -> Result<Collected> {
     let mut found = Imports::new();
     let mut ambient_modules = BTreeSet::new();
     let mut files = BTreeSet::new();
@@ -148,12 +182,28 @@ fn collect_imports(root: &Path, library: &Library, registry: &Registry) -> Resul
             }
         }
     }
-    for mode in Mode::ALL {
-        let compiled = compile_library(root, library, mode, registry, Purpose::Check)?;
+    for &mode in modes_to_check(library) {
+        let precompiled = match mode {
+            Mode::Development => compiled_dev,
+            Mode::Production => compiled_prod,
+        };
+        let compiled = match precompiled {
+            Some(dir) => read_compiled_for_check(&root.join(dir))?,
+            None => compile_library(root, library, mode, registry, Purpose::Check)?,
+        };
         for (path, module) in &compiled.modules {
             let is_css = module.loader == Loader::Css;
             let CompileImports { declared, runtime, urls } = match (module.loader, &module.content)
             {
+                (Loader::Code, Content::Text(code, _))
+                    if module.is_typescript && module.imports.is_none() =>
+                {
+                    let source = Module { path: path.clone(), code: code.clone() };
+                    compile_code_for_check(&library.tsconfig, &library.define, mode, source)
+                        .with_context(|| path.clone())?
+                        .imports
+                        .unwrap_or_default()
+                }
                 (Loader::Code, _) => module.imports(path).with_context(|| path.clone())?,
                 (Loader::Css, Content::Text(code, _)) => {
                     let runtime = css::imports(code).with_context(|| path.clone())?;

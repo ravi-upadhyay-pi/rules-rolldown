@@ -175,6 +175,8 @@ pub struct Bundle {
     pub strict_execution_order: bool,
     /// Output path to a file or directory on disk, copied unchanged.
     pub static_files: BTreeMap<String, PathBuf>,
+    /// Pre-structured static asset directories merged at the output root.
+    pub static_dirs: Vec<PathBuf>,
     /// Libraries whose private files the entries may import.
     pub associates: Vec<String>,
     /// Keeps `node:` imports external on the browser platform, for tests running in Node.
@@ -202,6 +204,11 @@ pub struct CheckSpec {
     pub allow_node_builtins: bool,
     pub libraries: Vec<Library>,
     pub packages: Vec<NpmPackage>,
+    /// Optional precompiled directories so `check` can reuse recorded imports without recompiling.
+    #[serde(default)]
+    pub compiled_dev: Option<PathBuf>,
+    #[serde(default)]
+    pub compiled_prod: Option<PathBuf>,
 }
 
 /// One library to type-check, with everything its types can refer to.

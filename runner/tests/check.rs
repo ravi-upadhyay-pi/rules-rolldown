@@ -350,3 +350,89 @@ fn check_type_only_node_builtin_passes_for_browser_and_neutral() {
         assert!(result.is_ok(), "{result:?}");
     }
 }
+
+#[test]
+fn check_mode_invariant_library_compiles_once() {
+    // Arrange: a library with jsx: preserve and a plugin active in both modes that counts calls.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[derive(Deserialize)]
+    struct Counter {}
+    impl LibraryPlugin for Counter {
+        fn files(&self) -> Vec<String> {
+            vec!["**/*.ts".into()]
+        }
+        fn transform(&self, _ctx: &HostContext, _module: &mut Module) -> anyhow::Result<()> {
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let mut project = Project::new().library(
+        "//app",
+        &[("app/main.ts", "export const x = 1;")],
+        json!({
+            "tsconfig": {"jsx": "preserve"},
+            "plugins": [{"name": "counter", "modes": ["development", "production"]}],
+        }),
+    );
+    project.registry.library::<Counter>("counter").unwrap();
+    CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    // Act: check the library.
+    project.check("//app").unwrap();
+
+    // Assert: the plugin ran only once because neither JSX nor plugins vary by mode.
+    assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn check_precompiled_imports_skips_plugin() {
+    // Arrange: a precompiled library whose index.json records its compiled imports.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[derive(Deserialize)]
+    struct Counter {}
+    impl LibraryPlugin for Counter {
+        fn files(&self) -> Vec<String> {
+            vec!["**/*.ts".into()]
+        }
+        fn transform(&self, _ctx: &HostContext, module: &mut Module) -> anyhow::Result<()> {
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            module.code.push_str("\nexport const y = 2;");
+            Ok(())
+        }
+    }
+    let mut project = Project::new().library(
+        "//app",
+        &[("app/main.ts", "export const x = 1;")],
+        json!({
+            "tsconfig": {"jsx": "preserve"},
+            "plugins": [{"name": "counter", "modes": ["development", "production"]}],
+        }),
+    );
+    project.registry.library::<Counter>("counter").unwrap();
+    let lib: rules_rolldown::manifest::Library =
+        serde_json::from_value(project.libraries[0].clone()).unwrap();
+    let out = project.root().join("compiled_dev");
+    let compiled = rules_rolldown::compile::compile_library(
+        project.root(),
+        &lib,
+        rules_rolldown::manifest::Mode::Development,
+        &project.registry,
+        rules_rolldown::compile::Purpose::Link { sourcemap: false },
+    )
+    .unwrap();
+    rules_rolldown::compile::write_compiled(&compiled, &out).unwrap();
+    CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let spec: rules_rolldown::manifest::CheckSpec = serde_json::from_value(json!({
+        "library": project.libraries[0],
+        "libraries": [],
+        "packages": [],
+        "compiled_dev": "compiled_dev",
+    }))
+    .unwrap();
+
+    // Act: check using the precompiled directory.
+    check(project.root(), spec, &project.registry).unwrap();
+
+    // Assert: the plugin was not invoked again during check.
+    assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

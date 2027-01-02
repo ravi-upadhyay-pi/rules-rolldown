@@ -55,7 +55,7 @@ pub struct CompiledModule {
 }
 
 /// Every literal specifier in `import`, `export from`, `import()`, and `require()`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Imports {
     /// Specifiers in the source after plugins changed it, including those that only name types.
     pub declared: BTreeSet<String>,
@@ -104,6 +104,10 @@ impl Purpose {
     fn has_sourcemap(self) -> bool {
         matches!(self, Purpose::Link { sourcemap: true })
     }
+
+    fn emit_code(self) -> bool {
+        !matches!(self, Purpose::Check)
+    }
 }
 
 /// Shape of `index.json` inside a compiled directory.
@@ -119,6 +123,8 @@ struct IndexedModule {
     file: String,
     loader: Loader,
     is_typescript: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    imports: Option<Imports>,
 }
 
 /// Compiles `library`, or reads it back when the build already compiled it.
@@ -170,12 +176,20 @@ pub fn compile_again(
     path: &str,
     compiled: &mut Compiled,
 ) -> Result<()> {
-    if !library.plugins.is_empty() {
-        *compiled = compile_library(root, library, mode, registry, purpose)?;
-        return Ok(());
-    }
+    let plugins = if library.plugins.is_empty() {
+        Vec::new()
+    } else {
+        let active = library_plugins(registry, library, mode)?;
+        let per_file =
+            active.iter().all(|p| p.plugin.is_per_file() && p.used.virtual_modules.is_empty());
+        if !per_file {
+            *compiled = compile_library(root, library, mode, registry, purpose)?;
+            return Ok(());
+        }
+        active
+    };
     let file = root.join(&library.srcs[path]);
-    let module = compile_file(library, mode, purpose, &[], path, &file, compiled)?;
+    let module = compile_file(library, mode, purpose, &plugins, path, &file, compiled)?;
     compiled.modules.insert(path.into(), Arc::new(module));
     Ok(())
 }
@@ -200,12 +214,25 @@ pub fn write_compiled(compiled: &Compiled, out: &Path) -> Result<()> {
                     write_file(&out.join(format!("{file}.map")), map.to_json_string())?;
                 }
             }
-            Content::File(source) => write_file(&out.join(&file), fs::read(source)?)?,
+            Content::File(source) => {
+                let target = out.join(&file);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(source, &target)?;
+            }
         }
-        let (loader, is_typescript) = (module.loader, module.is_typescript);
-        index.modules.insert(path.clone(), IndexedModule { file, loader, is_typescript });
+        let (loader, is_typescript, imports) =
+            (module.loader, module.is_typescript, module.imports.clone());
+        index
+            .modules
+            .insert(path.clone(), IndexedModule { file, loader, is_typescript, imports });
     }
     write_file(&out.join("index.json"), serde_json::to_string_pretty(&index)?)
+}
+
+pub(crate) fn read_compiled_for_check(directory: &Path) -> Result<Compiled> {
+    read_compiled(directory, Purpose::Check)
 }
 
 fn read_compiled(directory: &Path, purpose: Purpose) -> Result<Compiled> {
@@ -219,9 +246,11 @@ fn read_compiled(directory: &Path, purpose: Purpose) -> Result<Compiled> {
             .collect(),
         ..Default::default()
     };
-    for (path, IndexedModule { file: file_name, loader, is_typescript }) in index.modules {
+    for (path, IndexedModule { file: file_name, loader, is_typescript, imports }) in index.modules {
         let file = directory.join(&file_name);
-        let content = if is_text(loader) {
+        let content = if !purpose.emit_code() && loader == Loader::Code && imports.is_some() {
+            Content::Text(String::new(), None)
+        } else if is_text(loader) {
             let map = purpose.has_sourcemap().then(|| format!("{}.map", file.display()));
             let map = map.and_then(|map| fs::read_to_string(map).ok());
             let map = map.map(|json| parse_map(&json)).transpose()?;
@@ -229,7 +258,7 @@ fn read_compiled(directory: &Path, purpose: Purpose) -> Result<Compiled> {
         } else {
             Content::File(file)
         };
-        let module = CompiledModule { is_typescript, ..CompiledModule::new(loader, content) };
+        let module = CompiledModule { loader, content, is_typescript, imports };
         compiled.modules.insert(path, Arc::new(module));
     }
     Ok(compiled)
@@ -332,7 +361,7 @@ fn compile_text(
         Purpose::Link { sourcemap } => sourcemap,
         Purpose::Check => false,
     };
-    compile_code(&library.tsconfig, &library.define, mode, module, sourcemap)
+    compile_code_inner(&library.tsconfig, &library.define, mode, module, sourcemap, purpose.emit_code())
 }
 
 /// Compiles virtual modules claimed by plugins, including ones imported by other virtual modules.
@@ -437,6 +466,26 @@ pub fn compile_code(
     module: Module,
     sourcemap: bool,
 ) -> Result<CompiledModule> {
+    compile_code_inner(tsconfig, define, mode, module, sourcemap, true)
+}
+
+pub(crate) fn compile_code_for_check(
+    tsconfig: &EmitOptions,
+    define: &BTreeMap<String, String>,
+    mode: Mode,
+    module: Module,
+) -> Result<CompiledModule> {
+    compile_code_inner(tsconfig, define, mode, module, false, false)
+}
+
+fn compile_code_inner(
+    tsconfig: &EmitOptions,
+    define: &BTreeMap<String, String>,
+    mode: Mode,
+    module: Module,
+    sourcemap: bool,
+    emit_code: bool,
+) -> Result<CompiledModule> {
     let loader = Loader::Code;
     let plain = matches!(extension(&module.path), "js" | "mjs" | "cjs");
     if plain && define.is_empty() && *tsconfig == EmitOptions::default() {
@@ -464,16 +513,20 @@ pub fn compile_code(
         let scoping = SemanticBuilder::new().build(&program).semantic.into_scoping();
         let _ = ReplaceGlobalDefines::new(&allocator, config).build(scoping, &mut program);
     }
-    let options = CodegenOptions {
-        source_map_path: sourcemap.then(|| path.to_path_buf()),
-        ..Default::default()
-    };
-    let output = Codegen::new().with_options(options).build(&program);
-    let map = output.map.map(|map| Box::new(map.into_owned()));
     let ImportCollector { specifiers: runtime, urls, .. } = ImportCollector::collect(&program);
+    let content = if emit_code {
+        let options = CodegenOptions {
+            source_map_path: sourcemap.then(|| path.to_path_buf()),
+            ..Default::default()
+        };
+        let output = Codegen::new().with_options(options).build(&program);
+        Content::Text(output.code, output.map.map(|map| Box::new(map.into_owned())))
+    } else {
+        Content::Text(String::new(), None)
+    };
     Ok(CompiledModule {
         loader,
-        content: Content::Text(output.code, map),
+        content,
         is_typescript: false,
         imports: Some(Imports { declared, runtime, urls }),
     })

@@ -60,6 +60,12 @@ impl HostContext {
 /// The host only ever passes files owned by the library the plugin is attached to, and runs it
 /// the same way whether the library is compiled ahead of time or during the final link.
 pub trait LibraryPlugin: Send + Sync {
+    /// Whether `load` and `transform` depend only on the given file, with no cross-file state
+    /// and no `collect` output, so incremental recompiles can rebuild only changed files.
+    fn is_per_file(&self) -> bool {
+        false
+    }
+
     /// Globs of the files this plugin works on. A pattern set that matches none of the library's
     /// files fails the build. Leave empty for plugins that only provide virtual modules.
     fn files(&self) -> Vec<String> {

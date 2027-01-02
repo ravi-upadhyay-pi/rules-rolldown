@@ -195,3 +195,60 @@ fn link_neutral_library_runs_on_every_platform() {
         "{error}"
     );
 }
+
+#[test]
+fn compile_again_per_file_plugin_recompiles_only_changed_file() {
+    // Arrange: a library with two files and a per-file plugin that counts transforms.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[derive(serde::Deserialize)]
+    struct PerFile {}
+    impl rules_rolldown::plugin::LibraryPlugin for PerFile {
+        fn is_per_file(&self) -> bool {
+            true
+        }
+        fn files(&self) -> Vec<String> {
+            vec!["**/*.ts".into()]
+        }
+        fn transform(
+            &self,
+            _ctx: &rules_rolldown::plugin::HostContext,
+            _module: &mut Module,
+        ) -> Result<()> {
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let mut project = Project::new().library(
+        "//app",
+        &[("app/a.ts", "export const a = 1;"), ("app/b.ts", "export const b = 2;")],
+        json!({"plugins": [{"name": "pf", "modes": ["development", "production"]}]}),
+    );
+    project.registry.library::<PerFile>("pf").unwrap();
+    let lib: rules_rolldown::manifest::Library =
+        serde_json::from_value(project.libraries[0].clone()).unwrap();
+    let purpose = rules_rolldown::compile::Purpose::Link { sourcemap: false };
+    let mut compiled = rules_rolldown::compile::compile_library(
+        project.root(),
+        &lib,
+        Mode::Development,
+        &project.registry,
+        purpose,
+    )
+    .unwrap();
+    CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    // Act: recompile only app/a.ts.
+    rules_rolldown::compile::compile_again(
+        project.root(),
+        &lib,
+        Mode::Development,
+        &project.registry,
+        purpose,
+        "app/a.ts",
+        &mut compiled,
+    )
+    .unwrap();
+
+    // Assert: only the changed file was transformed.
+    assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
