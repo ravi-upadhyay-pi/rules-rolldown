@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256, Sha512};
 use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
-use tempfile::{TempDir, tempdir, tempdir_in};
+use tempfile::{TempDir, tempdir};
 
 /// A package holding only `manifest`, which every tarball in the registry is with `{}`.
 fn manifest_tarball(manifest: &str) -> Vec<u8> {
@@ -556,7 +556,7 @@ fn write_shared_local_tarball_lists_it_once() {
 #[test]
 fn store_label_normalizes_relative_dirs_and_rejects_repo_root() {
     // Arrange: a workspace outside the repo checkout so `../../..` escapes any root `BUILD`.
-    let workspace = tempdir_in("/tmp").unwrap();
+    let workspace = tempdir().unwrap();
     let root = workspace.path();
     fs::write(root.join("BUILD"), "repo(name: \"test\")\n").unwrap();
     let nested = root.join("a/b");
