@@ -12,9 +12,11 @@ use clap::{Args, ValueEnum};
 use rolldown_common::Output;
 use rolldown_sourcemap::SourceMap;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, ExitStatus, Stdio};
@@ -235,6 +237,9 @@ fn run_all(run: &Run) -> Result<()> {
     if args.env == Environment::HappyDom {
         return run_in_dom(run);
     }
+    if args.env == Environment::Browser && !args.screenshot && args.entries.len() > 1 {
+        return run_all_in_shared_browser(run);
+    }
     let start = if args.env == Environment::Node { run_in_node } else { run_in_browser };
     let mut failed = 0;
     for entry in &args.entries {
@@ -310,11 +315,7 @@ fn run_in_browser(run: &Run, entry: &str) -> Result<()> {
     let server_is_over = Arc::clone(&is_over);
     let address = listener.local_addr()?;
     let server = thread::spawn(move || {
-        serve(&listener, &server_is_over, |request| {
-            server_site
-                .respond(&request.path, &request.body)
-                .map_or(Response::NotFound, Response::Found)
-        })
+        serve(&listener, &server_is_over, |request| server_site.respond(&request.path, &request.body))
     });
     let result = open_browser(run, entry, &origin, &results);
     site.finish();
@@ -322,6 +323,284 @@ fn run_in_browser(run: &Run, entry: &str) -> Result<()> {
     let _ = TcpStream::connect(address);
     let _ = server.join();
     result
+}
+
+/// Runs multiple browser test entries in one headless Chrome with an isolated `BrowserContext` each.
+fn run_all_in_shared_browser(run: &Run) -> Result<()> {
+    let args = run.options;
+    let mut cdp = CdpBrowser::start(args)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let address = listener.local_addr()?;
+    let origin = format!("http://{address}/");
+    let current: Arc<Mutex<Option<Arc<Site>>>> = Arc::new(Mutex::new(None));
+    let server_current = Arc::clone(&current);
+    let is_over = Arc::new(AtomicBool::new(false));
+    let server_is_over = Arc::clone(&is_over);
+    let server = thread::spawn(move || {
+        serve(&listener, &server_is_over, |request| {
+            let site = server_current.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            site.map_or(Response::NotFound, |site| site.respond(&request.path, &request.body))
+        })
+    });
+    let mut failed = 0;
+    for entry in &args.entries {
+        if run.is_cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let (sender, results) = mpsc::channel();
+        let site = Arc::new(Site {
+            bundle: run.bundle.into(),
+            origin: origin.clone(),
+            page: page(run.bundle, entry, false),
+            result: Mutex::new(sender),
+            is_finished: Mutex::new(false),
+            finished: Condvar::new(),
+            maps: Mutex::default(),
+        });
+        *current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&site));
+        let outcome = cdp.run_entry(run, entry, &origin, &results);
+        site.finish();
+        match outcome {
+            Ok(()) => {}
+            Err(_) if run.is_cancelled.load(Ordering::Relaxed) => break,
+            Err(error) => {
+                eprintln!("{error:#}");
+                failed += 1;
+            }
+        }
+    }
+    *current.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    is_over.store(true, Ordering::Relaxed);
+    let _ = TcpStream::connect(address);
+    let _ = server.join();
+    drop(cdp);
+    match failed {
+        0 => Ok(()),
+        failed => bail!("{failed} of {} tests failed", args.entries.len()),
+    }
+}
+
+/// A single headless Chrome process driven over its loopback DevTools WebSocket.
+struct CdpBrowser {
+    child: BrowserChild,
+    _profile: TempDir,
+    ws: WsClient,
+    next_id: u64,
+}
+
+impl CdpBrowser {
+    fn start(args: &TestOptions) -> Result<Self> {
+        let (mut command, profile) = browser(args)?;
+        command
+            .args(["--remote-debugging-port=0", "about:blank"])
+            .stderr(Stdio::piped())
+            .stdout(Stdio::null());
+        let mut child = command.spawn().context("starting the browser")?;
+        let stderr = child.stderr.take().context("missing browser stderr")?;
+        let mut child = BrowserChild(child);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            let mut found = false;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if !found && let Some(url) = line.trim().strip_prefix("DevTools listening on ") {
+                    let _ = tx.send(url.to_string());
+                    found = true;
+                }
+                line.clear();
+            }
+        });
+        let start = Instant::now();
+        let ws_url = loop {
+            match rx.recv_timeout(WAIT_INTERVAL) {
+                Ok(url) => break url,
+                Err(RecvTimeoutError::Timeout) if start.elapsed() < BROWSER_TIMEOUT => {
+                    if let Some(status) = child.0.try_wait()? {
+                        bail!("browser exited with {status} before opening DevTools");
+                    }
+                }
+                Err(_) => bail!("browser did not open DevTools within {BROWSER_TIMEOUT:?}"),
+            }
+        };
+        let ws = WsClient::connect(&ws_url)?;
+        Ok(Self { child, _profile: profile, ws, next_id: 1 })
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let payload = json!({ "id": id, "method": method, "params": params }).to_string();
+        self.ws.send_text(&payload)?;
+        loop {
+            let text = self.ws.read_text()?;
+            let msg: Value = serde_json::from_str(&text).context("invalid CDP message")?;
+            if msg.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = msg.get("error") {
+                bail!("CDP {method} failed: {error}");
+            }
+            return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    fn run_entry(
+        &mut self,
+        run: &Run,
+        entry: &str,
+        url: &str,
+        results: &Receiver<BrowserResult>,
+    ) -> Result<()> {
+        let created = self.call("Target.createBrowserContext", json!({}))?;
+        let context_id = created["browserContextId"]
+            .as_str()
+            .context("missing browserContextId from CDP")?
+            .to_string();
+        let open = self.call(
+            "Target.createTarget",
+            json!({ "url": url, "browserContextId": context_id }),
+        );
+        let result = match open {
+            Ok(_) => wait_for_browser_result(run, entry, &mut self.child.0, results),
+            Err(error) => Err(error),
+        };
+        let _ = self.call("Target.disposeBrowserContext", json!({ "browserContextId": context_id }));
+        format_browser_result(entry, result)
+    }
+}
+
+/// Minimal RFC 6455 text client for loopback DevTools connections.
+struct WsClient {
+    stream: TcpStream,
+    mask_seq: u32,
+}
+
+impl WsClient {
+    fn connect(url: &str) -> Result<Self> {
+        let rest = url.strip_prefix("ws://").context("expected ws:// DevTools URL")?;
+        let (addr, path) = rest.split_once('/').context("missing path in DevTools URL")?;
+        let mut stream = TcpStream::connect(addr).with_context(|| format!("connecting to {addr}"))?;
+        stream.set_read_timeout(Some(BROWSER_TIMEOUT))?;
+        stream.set_write_timeout(Some(BROWSER_TIMEOUT))?;
+        write!(
+            stream,
+            "GET /{path} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )?;
+        stream.flush()?;
+        let mut header = Vec::new();
+        let mut byte = [0u8; 1];
+        while !header.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte)?;
+            header.push(byte[0]);
+        }
+        let status = String::from_utf8_lossy(&header);
+        ensure!(status.starts_with("HTTP/1.1 101"), "WebSocket upgrade failed: {status}");
+        Ok(Self { stream, mask_seq: 1 })
+    }
+
+    fn send_text(&mut self, text: &str) -> Result<()> {
+        let bytes = text.as_bytes();
+        let mask = self.mask_seq.wrapping_mul(0x9e37_79b1).to_le_bytes();
+        self.mask_seq = self.mask_seq.wrapping_add(1);
+        let mut frame = Vec::with_capacity(bytes.len() + 14);
+        frame.push(0x81);
+        if bytes.len() < 126 {
+            frame.push(0x80 | bytes.len() as u8);
+        } else if bytes.len() <= u16::MAX as usize {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        frame.extend(bytes.iter().enumerate().map(|(i, b)| b ^ mask[i & 3]));
+        self.stream.write_all(&frame)?;
+        Ok(())
+    }
+
+    fn read_text(&mut self) -> Result<String> {
+        let mut message = Vec::new();
+        loop {
+            let mut head = [0u8; 2];
+            self.stream.read_exact(&mut head)?;
+            let fin = (head[0] & 0x80) != 0;
+            let opcode = head[0] & 0x0f;
+            let masked = (head[1] & 0x80) != 0;
+            let len = match head[1] & 0x7f {
+                126 => {
+                    let mut ext = [0u8; 2];
+                    self.stream.read_exact(&mut ext)?;
+                    u16::from_be_bytes(ext) as usize
+                }
+                127 => {
+                    let mut ext = [0u8; 8];
+                    self.stream.read_exact(&mut ext)?;
+                    u64::from_be_bytes(ext) as usize
+                }
+                short => short as usize,
+            };
+            let mask = if masked {
+                let mut key = [0u8; 4];
+                self.stream.read_exact(&mut key)?;
+                Some(key)
+            } else {
+                None
+            };
+            let mut payload = vec![0u8; len];
+            self.stream.read_exact(&mut payload)?;
+            if let Some(key) = mask {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= key[i & 3];
+                }
+            }
+            if opcode == 0x8 {
+                bail!("CDP WebSocket closed unexpectedly");
+            }
+            if opcode == 0x9 || opcode == 0xa {
+                continue;
+            }
+            message.extend_from_slice(&payload);
+            if fin {
+                return String::from_utf8(message).context("non-UTF-8 CDP message");
+            }
+        }
+    }
+}
+
+fn wait_for_browser_result(
+    run: &Run,
+    entry: &str,
+    child: &mut Child,
+    results: &Receiver<BrowserResult>,
+) -> Result<BrowserResult> {
+    let start = Instant::now();
+    loop {
+        match results.recv_timeout(WAIT_INTERVAL) {
+            Err(RecvTimeoutError::Timeout) if start.elapsed() < BROWSER_TIMEOUT => {
+                run.check(child)?;
+                if let Some(status) = child.try_wait()? {
+                    return results
+                        .try_recv()
+                        .map_err(|_| anyhow::anyhow!("{entry}: browser exited with {status}"));
+                }
+            }
+            result => {
+                return result.map_err(|_| {
+                    anyhow::anyhow!("{entry} did not finish within {BROWSER_TIMEOUT:?}")
+                });
+            }
+        }
+    }
+}
+
+fn format_browser_result(entry: &str, result: Result<BrowserResult>) -> Result<()> {
+    match result {
+        Ok(BrowserResult::Passed) => Ok(()),
+        Ok(BrowserResult::Failed { error }) => bail!("{entry} failed in the browser:\n{error}"),
+        Err(error) => Err(error),
+    }
 }
 
 /// Opens the page of a test, and waits for its result.
@@ -341,24 +620,7 @@ fn open_browser(
         command.arg(format!("--screenshot={}", image.display()));
     }
     let mut child = BrowserChild(command.arg(url).spawn().context("starting the browser")?);
-    let start = Instant::now();
-    let result = loop {
-        match results.recv_timeout(WAIT_INTERVAL) {
-            Err(RecvTimeoutError::Timeout) if start.elapsed() < BROWSER_TIMEOUT => {
-                run.check(&mut child.0)?;
-                if let Some(status) = child.0.try_wait()? {
-                    break results
-                        .try_recv()
-                        .map_err(|_| anyhow::anyhow!("{entry}: browser exited with {status}"));
-                }
-            }
-            result => {
-                break result.map_err(|_| {
-                    anyhow::anyhow!("{entry} did not finish within {BROWSER_TIMEOUT:?}")
-                });
-            }
-        }
-    };
+    let result = wait_for_browser_result(run, entry, &mut child.0, results);
     if let (Ok(BrowserResult::Passed), Some(image)) = (&result, &screenshot) {
         // It takes the picture once the page is loaded, which the test's end allows, and exits.
         wait(run, &mut child.0, BROWSER_TIMEOUT)?;
@@ -366,11 +628,7 @@ fn open_browser(
         println!("screenshot: {}", image.display());
     }
     drop(child);
-    match result {
-        Ok(BrowserResult::Passed) => Ok(()),
-        Ok(BrowserResult::Failed { error }) => bail!("{entry} failed in the browser:\n{error}"),
-        Err(error) => Err(error),
-    }
+    format_browser_result(entry, result)
 }
 
 /// Kills and reaps the browser on every exit path, including timeout and cancellation.
@@ -409,18 +667,18 @@ struct Site {
 }
 
 impl Site {
-    fn respond(&self, path: &str, body: &str) -> Option<Vec<u8>> {
+    fn respond(&self, path: &str, body: &str) -> Response {
         match path {
-            "" => Some(self.page.clone().into_bytes()),
+            "" => Response::Found(self.page.clone().into_bytes()),
             "__console" => {
                 println!("{}", self.map_stack(body));
-                Some(Vec::new())
+                Response::Found(Vec::new())
             }
             "__result" => {
                 let result = self.result.lock().unwrap_or_else(PoisonError::into_inner);
                 let _ = result.send(self.parse_result(body));
                 self.finish();
-                Some(Vec::new())
+                Response::Found(Vec::new())
             }
             // An image that keeps the page from being loaded, and so from being photographed.
             "__finished" => {
@@ -430,15 +688,23 @@ impl Site {
                     is_finished =
                         self.finished.wait(is_finished).unwrap_or_else(PoisonError::into_inner);
                 }
-                None
+                Response::NotFound
             }
             path => {
                 if !crate::link::is_relative_output_path(path) {
-                    return None;
+                    return Response::NotFound;
                 }
-                let root = fs::canonicalize(&self.bundle).ok()?;
-                let file = fs::canonicalize(root.join(path)).ok()?;
-                file.starts_with(&root).then(|| fs::read(file).ok()).flatten()
+                let Ok(root) = fs::canonicalize(&self.bundle) else {
+                    return Response::NotFound;
+                };
+                let Ok(file) = fs::canonicalize(root.join(path)) else {
+                    return Response::NotFound;
+                };
+                if file.starts_with(&root) && file.is_file() {
+                    Response::File(file)
+                } else {
+                    Response::NotFound
+                }
             }
         }
     }
@@ -620,7 +886,7 @@ mod tests {
         site.finish();
 
         // Assert: the waiting handler returns immediately.
-        assert_eq!(handle.join().unwrap(), None);
+        assert!(matches!(handle.join().unwrap(), Response::NotFound));
     }
 
     #[test]
@@ -758,8 +1024,11 @@ mod tests {
         let allowed = site.respond("nested/ok.txt", "");
 
         // Assert: only the confined asset is served.
-        assert!(denied.iter().all(Option::is_none), "{denied:?}");
-        assert_eq!(allowed.as_deref(), Some(b"ok".as_slice()));
+        assert!(denied.iter().all(|r| matches!(r, Response::NotFound)));
+        match allowed {
+            Response::File(path) => assert_eq!(fs::read(path).unwrap(), b"ok"),
+            _ => panic!("expected Response::File for valid nested asset"),
+        }
     }
 
     fn site(bundle: PathBuf) -> Site {

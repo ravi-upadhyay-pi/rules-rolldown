@@ -72,7 +72,7 @@ impl Engine {
             rebuild_strategy: Some(RebuildStrategy::Always),
             watch: Some(DevWatchOptions {
                 skip_write: Some(true),
-                use_polling: Some(true),
+                use_polling: Some(std::env::var_os("ROLLDOWN_WATCH_POLLING").is_some()),
                 poll_interval: Some(POLL_INTERVAL),
                 ..Default::default()
             }),
