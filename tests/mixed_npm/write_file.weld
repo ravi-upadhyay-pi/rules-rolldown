@@ -1,0 +1,6 @@
+// Writes a UTF-8 text file declared as a target output.
+
+rule write_file(out: str, content: str) {
+    let file = ctx.actions.write(out: out, content: content)
+    return [DefaultInfo { outputs: [file] }]
+}

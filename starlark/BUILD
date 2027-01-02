@@ -1,7 +1,7 @@
-load("//tests:staged_dir.bzl", "staged_dir")
+load("//tests:staged_dir.weld", staged)
 
-staged_dir(
-    name = "sources",
-    srcs = glob(["*.bzl"]),
-    visibility = ["//tests/..."],
+staged.staged_dir(
+    name: "sources",
+    srcs: glob(["*.bzl"]),
+    visibility: ["//tests/..."],
 )

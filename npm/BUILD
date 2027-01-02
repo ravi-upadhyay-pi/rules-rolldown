@@ -1,59 +1,42 @@
-load("@third_party//rust_rules:defs.bzl", "rust_binary", "rust_library", "rust_test")
-load("//rules:rust_deps.bzl", "rust_deps")
+load("@weld_rules//rules/rust:defs.weld", rust)
+load("//rules:rust_deps.weld", rust_deps)
 
-rust_binary(
-    name = "rolldown-npm",
-    srcs = ["src/main.rs"],
-    crate_root = "src/main.rs",
-    edition = "2024",
-    visibility = ["PUBLIC"],
-    deps = [":npm"] + rust_deps("anyhow", "clap"),
+rust.binary(
+    name: "rolldown-npm",
+    crate: "rolldown_npm_bin",
+    root: "src/main.rs",
+    srcs: ["src/main.rs"],
+    edition: "2024",
+    deps: [":npm"] + rust_deps.crates(["anyhow", "clap"]),
+    visibility: ["PUBLIC"],
 )
 
-rust_library(
-    name = "npm",
-    srcs = glob(
-        ["src/*.rs"],
-        exclude = ["src/main.rs"],
-    ),
-    crate = "rolldown_npm",
-    crate_root = "src/lib.rs",
-    edition = "2024",
-    deps = rust_deps(
-        "anyhow",
-        "base64",
-        "flate2",
-        "nodejs-semver",
-        "serde",
-        "serde_json",
-        "serde_yaml_ng",
-        "sha2",
-        "tar",
-    ),
+rust.library(
+    name: "npm",
+    crate: "rolldown_npm",
+    root: "src/lib.rs",
+    srcs: glob(["src/*.rs"], exclude: ["src/main.rs"]),
+    edition: "2024",
+    deps: rust_deps.crates([
+        "anyhow", "base64", "flate2", "nodejs-semver", "serde",
+        "serde_json", "serde_yaml_ng", "sha2", "tar",
+    ]),
 )
 
-rust_test(
-    name = "add_test",
-    srcs = [
-        "tests/add.rs",
-        "tests/archive.rs",
-    ],
-    crate_root = "tests/add.rs",
-    edition = "2024",
-    deps = [":npm"] + rust_deps("anyhow", "base64", "flate2", "serde_json", "sha2", "tar", "tempfile"),
+rust.test(
+    name: "add_test",
+    root: "tests/add.rs",
+    srcs: ["tests/add.rs", "tests/archive.rs"],
+    edition: "2024",
+    deps: [":npm"] + rust_deps.crates(["anyhow", "base64", "flate2", "serde_json", "sha2", "tar", "tempfile"]),
 )
 
-rust_test(
-    name = "lockfile_test",
-    srcs = [
-        "tests/archive.rs",
-        "tests/lockfile.rs",
-    ],
-    crate_root = "tests/lockfile.rs",
-    edition = "2024",
-    deps = [
-        ":npm",
-        "//runner:runner",
-        "//runner:test_support",
-    ] + rust_deps("anyhow", "base64", "flate2", "serde_json", "sha2", "tar", "tempfile"),
+rust.test(
+    name: "lockfile_test",
+    root: "tests/lockfile.rs",
+    srcs: ["tests/archive.rs", "tests/lockfile.rs"],
+    edition: "2024",
+    deps: [":npm", "//runner:runner", "//runner:test_support"] + rust_deps.crates([
+        "anyhow", "base64", "flate2", "serde_json", "sha2", "tar", "tempfile",
+    ]),
 )

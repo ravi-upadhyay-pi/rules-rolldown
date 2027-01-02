@@ -3,4 +3,5 @@
 pub mod manifest;
 pub mod output;
 pub mod resolve;
+pub mod spec;
 pub mod tsconfig;

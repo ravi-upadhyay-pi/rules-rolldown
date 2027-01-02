@@ -16,13 +16,14 @@ mod stylesheets;
 pub mod test_runner;
 mod watch;
 
-pub use library_graph::{manifest, output, resolve, tsconfig};
+pub use library_graph::{manifest, output, resolve, spec, tsconfig};
 pub use rolldown_plugin_api as plugin;
 
 use crate::compile::Purpose;
 use crate::dev::Address;
-use crate::manifest::{Bundle, CheckSpec, Library, Mode, VALIDATION_PASSED, read_json, write_file};
+use crate::manifest::{Mode, VALIDATION_PASSED, write_file};
 use crate::plugin::Registry;
+use crate::spec::{read_bundle_spec, read_check_spec, read_library_spec};
 use crate::test_runner::TestOptions;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -65,6 +66,8 @@ enum Command {
     Serve {
         #[arg(long)]
         bundle: PathBuf,
+        #[arg(long)]
+        spec: Option<PathBuf>,
         #[command(flatten)]
         address: Address,
     },
@@ -80,6 +83,9 @@ enum Command {
         /// Directory written by `bundle`.
         #[arg(long)]
         bundle: PathBuf,
+        /// Bundle spec used to discover entries when none are given on the command line.
+        #[arg(long)]
+        spec: Option<PathBuf>,
         #[command(flatten)]
         options: TestOptions,
     },
@@ -109,24 +115,37 @@ fn run(command: Command, registry: &Registry) -> Result<()> {
     let root = env::current_dir()?;
     match command {
         Command::Check { spec, out } => {
-            check::check(&root, read_json::<CheckSpec>(&spec)?, registry)?;
+            check::check(&root, read_check_spec(&spec)?, registry)?;
             write_file(&out, VALIDATION_PASSED)
         }
         Command::Compile { spec, mode, out } => {
-            let library: Library = read_json(&spec)?;
+            let library = read_library_spec(&spec)?;
             // Bundles with and without source maps use the same directory.
             let purpose = Purpose::Link { sourcemap: true };
             let compiled = compile::compile_library(&root, &library, mode, registry, purpose)?;
             compile::write_compiled(&compiled, &out)
         }
         Command::Bundle { spec, out } => {
-            let bundle: Bundle = read_json(&spec)?;
+            let bundle = read_bundle_spec(&spec)?;
             let outputs = link::link(&root, &bundle, registry)?.outputs;
             link::write(&root, &bundle, &outputs, &out)
         }
-        Command::Serve { bundle, address } => dev::serve_directory(&bundle, &address),
+        Command::Serve { bundle, spec, address } => {
+            let base = match spec {
+                Some(spec) => spec::dev_base(&read_bundle_spec(&spec)?),
+                None => address.base.clone(),
+            };
+            dev::serve_directory(&bundle, &Address { base, ..address })
+        }
         Command::Dev { spec, address } => dev::dev(&root, &spec, registry, &address),
-        Command::Test { bundle, options } => test_runner::test(&bundle, &options),
+        Command::Test { bundle, spec, mut options } => {
+            if options.entries.is_empty()
+                && let Some(spec) = spec
+            {
+                options.entries = read_bundle_spec(&spec)?.entries.into_keys().collect();
+            }
+            test_runner::test(&bundle, &options)
+        }
         Command::WatchTests { spec, options } => {
             test_runner::watch_tests(&root, &spec, registry, options)
         }

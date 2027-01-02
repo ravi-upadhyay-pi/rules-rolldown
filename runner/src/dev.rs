@@ -2,7 +2,8 @@
 
 use crate::engine::{Engine, Event};
 use crate::link::files;
-use crate::manifest::{Bundle, Format, read_json};
+use crate::manifest::{Bundle, Format};
+use crate::spec::{dev_base, read_bundle_spec};
 use crate::plugin::Registry;
 use crate::serve::{Request, Response, serve};
 use crate::site::{Site, normalize_base};
@@ -61,13 +62,15 @@ pub fn serve_directory(directory: &Path, address: &Address) -> Result<()> {
 /// is watched too, because a build that regenerates a file may also move it. A failed link is shown on
 /// the page, and the last good files are served until the next one succeeds.
 pub fn dev(root: &Path, spec: &Path, registry: &Registry, address: &Address) -> Result<()> {
-    let bundle: Bundle = read_json(spec)?;
+    let bundle = read_bundle_spec(spec)?;
+    let base = if address.base == "/" { dev_base(&bundle) } else { address.base.clone() };
+    let address = Address { base: base.clone(), host: address.host.clone(), port: address.port };
     let listener = address.listen(&bundle.label)?;
     let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_millis();
     let state = State {
         started,
         engine: None,
-        site: Site { base: normalize_base(&address.base), ..Site::default() },
+        site: Site { base: normalize_base(&base), ..Site::default() },
         styles: Files::new(),
         builds: 0,
         error: None,

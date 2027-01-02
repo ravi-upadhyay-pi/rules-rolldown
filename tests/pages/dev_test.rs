@@ -1,6 +1,7 @@
 //! Runs the servers that come with a bundle, as `weld run` does.
 
 use std::env;
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
@@ -15,7 +16,7 @@ struct Server {
 impl Server {
     /// Starts the command in the variable `name` on a free port.
     fn start(name: &str) -> Server {
-        let command = env::var(name).unwrap();
+        let command = fs::read_to_string(env::var(name).unwrap()).unwrap();
         let mut words = command.split(' ');
         let mut process = Command::new(words.next().unwrap())
             .args(words)

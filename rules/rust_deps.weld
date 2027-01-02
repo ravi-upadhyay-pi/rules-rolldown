@@ -1,0 +1,50 @@
+// Third-party Rust crates used by rules-rolldown.
+// Labels match @third_party//rust:<pkg> (single-version layout; update if multi-version pins change).
+
+const DEPS = {
+    anyhow: "@third_party//rust:anyhow",
+    arcstr: "@third_party//rust:arcstr",
+    base64: "@third_party//rust:base64",
+    clap: "@third_party//rust:clap",
+    "fast-glob": "@third_party//rust:fast-glob",
+    flate2: "@third_party//rust:flate2",
+    lightningcss: "@third_party//rust:lightningcss",
+    "nodejs-built-in-modules": "@third_party//rust:nodejs-built-in-modules",
+    "nodejs-semver": "@third_party//rust:nodejs-semver",
+    oxc_allocator: "@third_party//rust:oxc_allocator",
+    oxc_ast: "@third_party//rust:oxc_ast",
+    oxc_ast_visit: "@third_party//rust:oxc_ast_visit",
+    oxc_codegen: "@third_party//rust:oxc_codegen",
+    oxc_diagnostics: "@third_party//rust:oxc_diagnostics",
+    oxc_parser: "@third_party//rust:oxc_parser",
+    oxc_resolver: "@third_party//rust:oxc_resolver",
+    oxc_semantic: "@third_party//rust:oxc_semantic",
+    oxc_span: "@third_party//rust:oxc_span",
+    oxc_transformer: "@third_party//rust:oxc_transformer",
+    oxc_transformer_plugins: "@third_party//rust:oxc_transformer_plugins",
+    rayon: "@third_party//rust:rayon",
+    rolldown: "@third_party//rust:rolldown",
+    rolldown_common: "@third_party//rust:rolldown_common",
+    rolldown_dev: "@third_party//rust:rolldown_dev",
+    rolldown_error: "@third_party//rust:rolldown_error",
+    rolldown_plugin: "@third_party//rust:rolldown_plugin",
+    rolldown_sourcemap: "@third_party//rust:rolldown_sourcemap",
+    rquickjs: "@third_party//rust:rquickjs",
+    serde: "@third_party//rust:serde",
+    serde_json: "@third_party//rust:serde_json",
+    serde_yaml_ng: "@third_party//rust:serde_yaml_ng",
+    sha2: "@third_party//rust:sha2",
+    string_wizard: "@third_party//rust:string_wizard",
+    tar: "@third_party//rust:tar",
+    tempfile: "@third_party//rust:tempfile",
+    tokio: "@third_party//rust:tokio",
+    tsrs_compiler: "@third_party//rust:tsrs_compiler",
+    tsrs_core: "@third_party//rust:tsrs_core",
+    tsrs_module: "@third_party//rust:tsrs_module",
+    tsrs_tsoptions: "@third_party//rust:tsrs_tsoptions",
+    tsrs_vfs: "@third_party//rust:tsrs_vfs",
+}
+
+fn crates(names: Vec<str>) -> Vec<str> {
+    return [DEPS[name] for name in names]
+}

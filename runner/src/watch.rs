@@ -2,7 +2,8 @@
 
 use crate::engine::{Engine, Event};
 use crate::link::{expand, static_files};
-use crate::manifest::{Bundle, read_json};
+use crate::manifest::Bundle;
+use crate::spec::read_bundle_spec;
 use crate::plugin::Registry;
 use anyhow::Result;
 use std::collections::BTreeSet;
@@ -45,7 +46,7 @@ pub(crate) fn watch(
         watcher.restart();
         let (sender, events) = channel();
         // The engine misses edits before the first link is over, so those start it again.
-        let latest = read_json(spec).map(|latest| bundle = latest);
+        let latest = read_bundle_spec(spec).map(|latest| bundle = latest);
         let sources = modified(root, spec, &bundle, true);
         let engine = latest.and_then(|()| {
             Engine::start(root, &bundle, registry, watcher.is_hot(&bundle), move |event| {

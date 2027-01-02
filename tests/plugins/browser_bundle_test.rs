@@ -1,13 +1,19 @@
 //! Checks which runner serves a bundle whose library was compiled with a custom plugin.
 
 use std::env;
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
 
+fn command(name: &str) -> String {
+    let value = env::var(name).unwrap();
+    if value.ends_with(".cmd") { fs::read_to_string(value).unwrap() } else { value }
+}
+
 /// The program that the command in the variable `name` starts.
 fn program(name: &str) -> String {
-    env::var(name).unwrap().split(' ').next().unwrap().to_string()
+    command(name).split(' ').next().unwrap().to_string()
 }
 
 #[test]
@@ -30,7 +36,7 @@ fn servers_serve_code_that_the_plugin_made() {
 
     // Act: load the code from both servers.
     let scripts = ["DEV", "DEV_WATCH"].map(|name| {
-        let command = env::var(name).unwrap();
+        let command = command(name);
         let mut words = command.split(' ');
         let mut server = Command::new(words.next().unwrap())
             .args(words)

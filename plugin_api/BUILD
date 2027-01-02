@@ -1,18 +1,12 @@
-load("@third_party//rust_rules:defs.bzl", "rust_library")
-load("//rules:rust_deps.bzl", "rust_deps")
+load("@weld_rules//rules/rust:defs.weld", rust)
+load("//rules:rust_deps.weld", rust_deps)
 
-rust_library(
-    name = "plugin_api",
-    srcs = glob(["src/*.rs"]),
-    crate = "rolldown_plugin_api",
-    crate_root = "src/lib.rs",
-    edition = "2024",
-    visibility = ["PUBLIC"],
-    deps = rust_deps(
-        "anyhow",
-        "rolldown_common",
-        "rolldown_plugin",
-        "serde",
-        "serde_json",
-    ),
+rust.library(
+    name: "plugin_api",
+    crate: "rolldown_plugin_api",
+    root: "src/lib.rs",
+    srcs: glob(["src/*.rs"]),
+    edition: "2024",
+    deps: rust_deps.crates(["anyhow", "rolldown_common", "rolldown_plugin", "serde", "serde_json"]),
+    visibility: ["PUBLIC"],
 )

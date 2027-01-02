@@ -1,9 +1,9 @@
-load("//:defs.bzl", "rolldown_npm_lib")
+load("//rules:defs.weld", rolldown)
 
-rolldown_npm_lib(
-    name = "hot_types",
-    srcs = ["index.d.ts"],
-    package_name = "@types/rolldown-hot",
-    package_json = "package.json",
-    visibility = ["PUBLIC"],
+rolldown.rolldown_npm_lib(
+    name: "hot_types",
+    srcs: ["index.d.ts"],
+    package_name: "@types/rolldown-hot",
+    package_json: "package.json",
+    visibility: ["PUBLIC"],
 )

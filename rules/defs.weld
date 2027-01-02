@@ -1,0 +1,1344 @@
+// Native Weldlang rules for building, testing, and serving Rolldown bundles.
+// Reuses @weld_rules//rules/npm:defs.weld for npm package fetching and extraction.
+load("@weld_rules//rules/rust:defs.weld", rust)
+load("//rules:rust_deps.weld", rust_deps)
+
+const MODES = ["development", "production"]
+const PLATFORMS = ["browser", "node", "neutral"]
+const DEFAULT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+const DEFAULT_BROWSER = "/opt/google/chrome/chrome"
+const PLUGIN_SDK = "@rules_rolldown//:plugin_sdk"
+const STOCK_RUNNER = "@rules_rolldown//cli:rolldown-runner"
+const TYPECHECKER = "@rules_rolldown//typecheck:rolldown-typecheck"
+const HAPPY_DOM = "@rules_rolldown//happy_dom:happy_dom"
+const NPM_TOOL = "@rules_rolldown//npm:rolldown-npm"
+
+const STAGE_DIR_SCRIPT = """
+import fs from "node:fs";
+import path from "node:path";
+const [manifestPath, outDir] = process.argv.slice(2);
+const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+const owned = (s) => s.file.startsWith("weld-out/gen/") && m.pkg ? `${m.pkg}/${s.short_path}` : s.short_path;
+const pkgPath = owned({ short_path: m.package_json, file: m.package_json_file });
+const root = pkgPath === "package.json" ? "" : pkgPath.endsWith("/package.json") ? pkgPath.slice(0, -"package.json".length) : null;
+if (root === null) throw new Error(`package_json must be named package.json, got ${pkgPath}`);
+fs.mkdirSync(outDir, { recursive: true });
+const seen = new Set(["package.json"]);
+fs.copyFileSync(m.package_json_file, path.join(outDir, "package.json"));
+for (const s of m.srcs) {
+  const logical = owned(s);
+  if (root && !logical.startsWith(root)) throw new Error(`source ${logical} is outside ${root}`);
+  const rel = logical.slice(root.length);
+  if (rel === "package.json") {
+    if (s.file !== m.package_json_file) throw new Error(`source ${logical} collides with package_json`);
+    continue;
+  }
+  if (seen.has(rel)) throw new Error(`duplicate package file ${rel}`);
+  seen.add(rel);
+  const dst = path.join(outDir, rel);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.copyFileSync(s.file, dst);
+}
+"""
+
+const RUNNER_MAIN_SCRIPT = """
+import fs from "node:fs";
+const [manifestPath, outPath] = process.argv.slice(2);
+const crates = [...new Set(JSON.parse(fs.readFileSync(manifestPath, "utf8")))];
+const reserved = new Set(["main", "banner_plugin", "html_plugin", "rolldown_plugin_api", "rules_rolldown", "std"]);
+const ident = /^[A-Za-z_][A-Za-z0-9_]*$/;
+for (const c of crates) {
+  if (c === "_" || !ident.test(c)) throw new Error(`invalid crate name: ${c}`);
+  if (reserved.has(c)) throw new Error(`reserved crate name: ${c}`);
+}
+const fns = ["banner_plugin", "html_plugin", ...crates].map((c) => `${c}::register`).join(", ");
+fs.writeFileSync(outPath, `use std::process::ExitCode;\n\nfn main() -> ExitCode {\n    rules_rolldown::main(&[${fns}])\n}\n`);
+"""
+
+struct TsConfigOptions {
+    jsx: Option<str> = None
+    jsx_import_source: Option<str> = None
+    jsx_factory: Option<str> = None
+    jsx_fragment_factory: Option<str> = None
+    experimental_decorators: Option<bool> = None
+    emit_decorator_metadata: Option<bool> = None
+    use_define_for_class_fields: Option<bool> = None
+    verbatim_module_syntax: Option<bool> = None
+    isolated_declarations: Option<bool> = None
+    strict: Option<bool> = None
+    no_unchecked_indexed_access: Option<bool> = None
+    exact_optional_property_types: Option<bool> = None
+    no_unchecked_side_effect_imports: Option<bool> = None
+    erasable_syntax_only: Option<bool> = None
+    lib: Option<Vec<str>> = None
+    target: Option<str> = None
+}
+
+struct TsConfigInfo {
+    options: TsConfigOptions
+}
+
+struct MinifyOpts {
+    mangle: bool = true
+    compress: bool = true
+    whitespace: bool = true
+    legal_comments: bool = true
+    drop_console: bool = false
+    drop_labels: Vec<str> = []
+    pure_functions: Vec<str> = []
+    pure_property_reads: bool = false
+    pure_globals: bool = false
+}
+
+struct ChunkGroupSpec {
+    name: str
+    packages: Vec<str> = []
+    files: Vec<str> = []
+    priority: Option<int> = None
+    entries_aware: Option<bool> = None
+    entries_aware_merge_threshold: Option<int> = None
+    min_size: Option<int> = None
+    max_size: Option<int> = None
+    min_module_size: Option<int> = None
+    max_module_size: Option<int> = None
+    min_share_count: Option<int> = None
+    include_dependencies_recursively: Option<bool> = None
+}
+
+struct CodeSplittingSpec {
+    groups: Vec<ChunkGroupSpec>
+    min_size: Option<int> = None
+    max_size: Option<int> = None
+    min_module_size: Option<int> = None
+    max_module_size: Option<int> = None
+    min_share_count: Option<int> = None
+    include_dependencies_recursively: Option<bool> = None
+}
+
+struct FilenamesSpec {
+    entry: Option<str> = None
+    chunk: Option<str> = None
+    asset: Option<str> = None
+    stylesheet: Option<str> = None
+    stylesheet_chunk: Option<str> = None
+}
+
+struct HtmlPageSpec {
+    path: str = "index.html"
+    title: str = "App"
+    entries: Option<Vec<str>> = None
+    template: Option<File> = None
+}
+
+struct ToolEntry {
+    name: str
+    command: Option<Cmd> = None
+    file: Option<Artifact> = None
+}
+
+struct TypingEntry {
+    plugin: str
+    short_path: str
+    file: Artifact
+}
+
+struct DepEntry {
+    id: str
+    name: str
+    keep: bool = false
+}
+
+struct RolldownInfo {
+    id: str
+    name: str
+    surface: any
+    libraries: Vec<any>
+    typed_libraries: Vec<any>
+}
+
+struct RolldownPluginInfo {
+    plugin_name: str
+    builtin: bool
+    rust_lib: Option<str>
+    crate_name: Option<str>
+    scope: str
+    modes: Vec<str>
+    tsconfig: Option<TsConfigOptions>
+    typings: Vec<TypingEntry>
+    virtual_modules: Vec<str>
+    runtime_deps: Vec<RolldownInfo>
+    tool_names: Vec<str>
+    tool_commands: Vec<Cmd>
+    tool_artifacts: Vec<Artifact>
+    tool_file_names: Vec<str>
+    tool_file_values: Vec<Artifact>
+    default_input_names: Vec<str>
+    default_input_files: Vec<Artifact>
+    options: Map<str, any>
+    public_path: Option<str>
+    pages: Option<Vec<HtmlPageSpec>>
+    template_artifacts: Vec<Artifact>
+}
+
+struct RolldownToolchainInfo {
+    default_tsconfig: Option<TsConfigOptions>
+    default_typecheck: bool
+    node_artifact: Option<Artifact>
+    node_path: str
+    runner: any
+    stock_runner: Artifact
+    typechecker: Artifact
+}
+
+fn minify_options(
+    mangle: bool = true,
+    compress: bool = true,
+    whitespace: bool = true,
+    legal_comments: bool = true,
+    drop_console: bool = false,
+    drop_labels: Vec<str> = [],
+    pure_functions: Vec<str> = [],
+    pure_property_reads: bool = false,
+    pure_globals: bool = false,
+) -> MinifyOpts {
+    return MinifyOpts {
+        mangle: mangle, compress: compress, whitespace: whitespace, legal_comments: legal_comments,
+        drop_console: drop_console, drop_labels: drop_labels, pure_functions: pure_functions,
+        pure_property_reads: pure_property_reads, pure_globals: pure_globals,
+    }
+}
+
+fn chunk_group(
+    name: str,
+    packages: Vec<str> = [],
+    files: Vec<str> = [],
+    priority: Option<int> = None,
+    entries_aware: Option<bool> = None,
+    entries_aware_merge_threshold: Option<int> = None,
+    min_size: Option<int> = None,
+    max_size: Option<int> = None,
+    min_module_size: Option<int> = None,
+    max_module_size: Option<int> = None,
+    min_share_count: Option<int> = None,
+    include_dependencies_recursively: Option<bool> = None,
+) -> ChunkGroupSpec {
+    return ChunkGroupSpec {
+        name: name, packages: packages, files: files, priority: priority,
+        entries_aware: entries_aware, entries_aware_merge_threshold: entries_aware_merge_threshold,
+        min_size: min_size, max_size: max_size, min_module_size: min_module_size,
+        max_module_size: max_module_size, min_share_count: min_share_count,
+        include_dependencies_recursively: include_dependencies_recursively,
+    }
+}
+
+fn code_splitting(
+    groups: Vec<ChunkGroupSpec>,
+    min_size: Option<int> = None,
+    max_size: Option<int> = None,
+    min_module_size: Option<int> = None,
+    max_module_size: Option<int> = None,
+    min_share_count: Option<int> = None,
+    include_dependencies_recursively: Option<bool> = None,
+) -> CodeSplittingSpec {
+    return CodeSplittingSpec {
+        groups: groups, min_size: min_size, max_size: max_size, min_module_size: min_module_size,
+        max_module_size: max_module_size, min_share_count: min_share_count,
+        include_dependencies_recursively: include_dependencies_recursively,
+    }
+}
+
+fn filenames(
+    entry: Option<str> = None,
+    chunk: Option<str> = None,
+    asset: Option<str> = None,
+    stylesheet: Option<str> = None,
+    stylesheet_chunk: Option<str> = None,
+) -> FilenamesSpec {
+    return FilenamesSpec {
+        entry: entry, chunk: chunk, asset: asset, stylesheet: stylesheet, stylesheet_chunk: stylesheet_chunk,
+    }
+}
+
+fn html_page(path: str = "index.html", title: str = "App", entries: Option<Vec<str>> = None, template: Option<File> = None) -> HtmlPageSpec {
+    return HtmlPageSpec { path: path, title: title, entries: entries, template: template }
+}
+
+fn plugin_deps(deps: Vec<str> = []) -> Vec<str> {
+    return tset(items: [PLUGIN_SDK] + rust_deps.crates(["anyhow", "serde", "serde_json"]) + deps)
+}
+
+fn runner_deps(deps: Vec<str> = []) -> Vec<str> {
+    return tset(items: [
+        "@rules_rolldown//plugins/banner:banner",
+        "@rules_rolldown//plugins/html:html",
+        "@rules_rolldown//runner:runner",
+    ] + deps)
+}
+
+fn opt_str(override: Option<str>, parent: Option<str>) -> Option<str> {
+    return if override != None { override } else { parent }
+}
+
+fn opt_bool(override: Option<bool>, parent: Option<bool>) -> Option<bool> {
+    return if override != None { override } else { parent }
+}
+
+fn opt_list(override: Option<Vec<str>>, parent: Option<Vec<str>>) -> Option<Vec<str>> {
+    return if override != None { override } else { parent }
+}
+
+fn merge_tsconfig_opts(parent: TsConfigOptions, o: TsConfigOptions) -> TsConfigOptions {
+    return TsConfigOptions {
+        jsx: opt_str(o.jsx, parent.jsx),
+        jsx_import_source: opt_str(o.jsx_import_source, parent.jsx_import_source),
+        jsx_factory: opt_str(o.jsx_factory, parent.jsx_factory),
+        jsx_fragment_factory: opt_str(o.jsx_fragment_factory, parent.jsx_fragment_factory),
+        experimental_decorators: opt_bool(o.experimental_decorators, parent.experimental_decorators),
+        emit_decorator_metadata: opt_bool(o.emit_decorator_metadata, parent.emit_decorator_metadata),
+        use_define_for_class_fields: opt_bool(o.use_define_for_class_fields, parent.use_define_for_class_fields),
+        verbatim_module_syntax: opt_bool(o.verbatim_module_syntax, parent.verbatim_module_syntax),
+        isolated_declarations: opt_bool(o.isolated_declarations, parent.isolated_declarations),
+        strict: opt_bool(o.strict, parent.strict),
+        no_unchecked_indexed_access: opt_bool(o.no_unchecked_indexed_access, parent.no_unchecked_indexed_access),
+        exact_optional_property_types: opt_bool(o.exact_optional_property_types, parent.exact_optional_property_types),
+        no_unchecked_side_effect_imports: opt_bool(o.no_unchecked_side_effect_imports, parent.no_unchecked_side_effect_imports),
+        erasable_syntax_only: opt_bool(o.erasable_syntax_only, parent.erasable_syntax_only),
+        lib: opt_list(o.lib, parent.lib),
+        target: opt_str(o.target, parent.target),
+    }
+}
+
+rule tsconfig(
+    extends: Option<Dep> = None,
+    jsx: Option<str> = None,
+    jsx_import_source: Option<str> = None,
+    jsx_factory: Option<str> = None,
+    jsx_fragment_factory: Option<str> = None,
+    experimental_decorators: Option<bool> = None,
+    emit_decorator_metadata: Option<bool> = None,
+    use_define_for_class_fields: Option<bool> = None,
+    verbatim_module_syntax: Option<bool> = None,
+    isolated_declarations: Option<bool> = None,
+    strict: Option<bool> = None,
+    no_unchecked_indexed_access: Option<bool> = None,
+    exact_optional_property_types: Option<bool> = None,
+    no_unchecked_side_effect_imports: Option<bool> = None,
+    erasable_syntax_only: Option<bool> = None,
+    lib: Option<Vec<str>> = None,
+    target: Option<str> = None,
+) {
+    let parent = if extends != None { extends.TsConfigInfo.options } else { TsConfigOptions {} }
+    let options = merge_tsconfig_opts(parent, TsConfigOptions {
+        jsx: jsx, jsx_import_source: jsx_import_source, jsx_factory: jsx_factory,
+        jsx_fragment_factory: jsx_fragment_factory, experimental_decorators: experimental_decorators,
+        emit_decorator_metadata: emit_decorator_metadata,
+        use_define_for_class_fields: use_define_for_class_fields,
+        verbatim_module_syntax: verbatim_module_syntax, isolated_declarations: isolated_declarations,
+        strict: strict, no_unchecked_indexed_access: no_unchecked_indexed_access,
+        exact_optional_property_types: exact_optional_property_types,
+        no_unchecked_side_effect_imports: no_unchecked_side_effect_imports,
+        erasable_syntax_only: erasable_syntax_only, lib: lib, target: target,
+    })
+    return [DefaultInfo {}, TsConfigInfo { options: options }]
+}
+
+rule _runner_main(plugins: Vec<Dep> = []) {
+    let crates = [p.RolldownPluginInfo.crate_name for p in plugins]
+    let manifest = ctx.actions.write_json(out: "crates.json", content: crates)
+    let script = ctx.actions.write(out: "gen_main.mjs", content: RUNNER_MAIN_SCRIPT)
+    let main = ctx.actions.run(
+        runtime: ["node"],
+        cmd: ["node", script, manifest, "$(out)"],
+        env: { PATH: "/usr/bin:/bin", HOME: "$(scratch)/home" },
+        inputs: [manifest, script],
+        out: "main.rs",
+    )
+    return [DefaultInfo { outputs: [main] }]
+}
+
+fn rolldown_runner(name: str, plugins: Vec<str> = [], deps: Vec<str> = [], visibility: Vec<str> = ["PUBLIC"]) {
+    let main_name = "_${name}_main"
+    _runner_main(name: main_name, plugins: plugins)
+    rust.binary(
+        name: name,
+        root: ":$main_name",
+        edition: "2024",
+        deps: runner_deps(plugins + deps),
+        visibility: visibility,
+    )
+}
+
+rule _rolldown_toolchain(
+    default_tsconfig: Option<Dep> = None,
+    default_typecheck: bool = true,
+    node: Option<Dep> = None,
+    node_path: str = "",
+    runner: Option<Dep> = None,
+    stock_runner: Dep = STOCK_RUNNER,
+    typechecker: Dep = TYPECHECKER,
+) {
+    let node_artifact = if node != None { node.RunInfo.args[0] } else { None }
+    if node_artifact == None && node_path == "" {
+        fail("rolldown_toolchain requires `node` or `node_path`")
+    }
+    let stock = stock_runner.RunInfo.args[0]
+    let chosen_runner = if runner != None { runner.RunInfo.args[0] } else { stock }
+    return [
+        DefaultInfo {},
+        RolldownToolchainInfo {
+            default_tsconfig: if default_tsconfig != None { default_tsconfig.TsConfigInfo.options } else { None },
+            default_typecheck: default_typecheck,
+            node_artifact: node_artifact,
+            node_path: node_path,
+            runner: chosen_runner,
+            stock_runner: stock,
+            typechecker: typechecker.RunInfo.args[0],
+        },
+    ]
+}
+
+fn rolldown_toolchain(
+    name: str,
+    plugins: Vec<str> = [],
+    runner: Option<str> = None,
+    node: Option<str> = None,
+    node_path: Option<str> = None,
+    default_tsconfig: Option<str> = None,
+    default_typecheck: bool = true,
+    stock_runner: str = STOCK_RUNNER,
+    typechecker: str = TYPECHECKER,
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    if plugins != [] && runner != None {
+        fail("rolldown_toolchain: specify at most one of `plugins` and `runner`")
+    }
+    if node != None && node_path != None {
+        fail("rolldown_toolchain: specify at most one of `node` and `node_path`")
+    }
+    let resolved_runner = if plugins != [] { ":${name}_runner" } else { runner }
+    if plugins != [] {
+        rolldown_runner(name: "${name}_runner", plugins: plugins)
+    }
+    let resolved_path = if node_path != None { node_path } else { if node == None { "node" } else { "" } }
+    _rolldown_toolchain(
+        name: name,
+        toolchain_type: "rolldown",
+        default_tsconfig: default_tsconfig,
+        default_typecheck: default_typecheck,
+        node: node,
+        node_path: resolved_path,
+        runner: resolved_runner,
+        stock_runner: stock_runner,
+        typechecker: typechecker,
+        visibility: visibility,
+    )
+}
+
+rule _rolldown_plugin(
+    builtin: bool = false,
+    default_input_names: Vec<str> = [],
+    default_inputs: Vec<File> = [],
+    modes: Vec<str> = MODES,
+    options: Map<str, any> = {},
+    plugin_name: str = "",
+    runtime_deps: Vec<Dep> = [],
+    rust_lib: Option<Dep> = None,
+    scope: str = "lib",
+    tool_names: Vec<str> = [],
+    tools: Vec<Dep> = [],
+    tool_file_names: Vec<str> = [],
+    tool_files: Vec<File> = [],
+    tsconfig: Option<Dep> = None,
+    typings: Vec<File> = [],
+    virtual_modules: Vec<str> = [],
+    public_path: Option<str> = None,
+    pages: Option<Vec<HtmlPageSpec>> = None,
+    template_files: Vec<File> = [],
+) {
+    let resolved_name = if plugin_name != "" { plugin_name } else { ctx.name }
+    let info = RolldownPluginInfo {
+        plugin_name: resolved_name,
+        builtin: builtin,
+        rust_lib: if rust_lib != None { rust_lib.label.raw_target } else { None },
+        crate_name: if rust_lib != None { rust_lib.RustInfo.crate } else { None },
+        scope: scope,
+        modes: modes,
+        tsconfig: if tsconfig != None { tsconfig.TsConfigInfo.options } else { None },
+        typings: [TypingEntry { plugin: resolved_name, short_path: t.short_path, file: t } for t in typings],
+        virtual_modules: virtual_modules,
+        runtime_deps: [d.RolldownInfo for d in runtime_deps],
+        tool_names: tool_names,
+        tool_commands: [t.RunInfo.args for t in tools],
+        tool_artifacts: tset(children: [t.outputs for t in tools]),
+        tool_file_names: tool_file_names,
+        tool_file_values: tool_files,
+        default_input_names: default_input_names,
+        default_input_files: default_inputs,
+        options: options,
+        public_path: public_path,
+        pages: pages,
+        template_artifacts: template_files,
+    }
+    if rust_lib != None {
+        return [DefaultInfo { outputs: rust_lib.outputs }, rust_lib.RustInfo, info]
+    }
+    return [DefaultInfo {}, info]
+}
+
+fn rolldown_plugin(
+    name: str,
+    srcs: Vec<str> = [],
+    deps: Vec<str> = [],
+    crate: Option<str> = None,
+    impl_target: Option<str> = None,
+    plugin_name: Option<str> = None,
+    scope: str = "lib",
+    modes: Vec<str> = MODES,
+    tsconfig: Option<str> = None,
+    typings: Vec<str> = [],
+    virtual_modules: Vec<str> = [],
+    runtime_deps: Vec<str> = [],
+    tool_names: Vec<str> = [],
+    tools: Vec<str> = [],
+    tool_file_names: Vec<str> = [],
+    tool_files: Vec<str> = [],
+    default_input_names: Vec<str> = [],
+    default_inputs: Vec<str> = [],
+    options: Map<str, any> = {},
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    let has_srcs = srcs != []
+    let has_impl = impl_target != None
+    if has_srcs == has_impl {
+        fail("rolldown_plugin($name): set exactly one of `srcs` and `impl_target`")
+    }
+    if has_impl && (deps != [] || crate != None) {
+        fail("rolldown_plugin($name): set `deps` and `crate` on `impl_target`")
+    }
+    let lib_name = "${name}_lib"
+    let resolved_impl = if has_srcs { ":$lib_name" } else { impl_target }
+    if has_srcs {
+        rust.library(
+            name: lib_name,
+            root: srcs[0],
+            crate: crate,
+            srcs: srcs,
+            edition: "2024",
+            deps: plugin_deps(deps),
+        )
+    }
+    _rolldown_plugin(
+        name: name,
+        default_input_names: default_input_names,
+        default_inputs: default_inputs,
+        modes: modes,
+        options: options,
+        plugin_name: if plugin_name != None { plugin_name } else { name },
+        runtime_deps: runtime_deps,
+        rust_lib: resolved_impl,
+        scope: scope,
+        tool_names: tool_names,
+        tools: tools,
+        tool_file_names: tool_file_names,
+        tool_files: tool_files,
+        tsconfig: tsconfig,
+        typings: typings,
+        virtual_modules: virtual_modules,
+        visibility: visibility,
+    )
+}
+
+fn html_plugin(
+    name: str,
+    title: str = "App",
+    public_path: str = "/",
+    entries: Option<Vec<str>> = None,
+    template: Option<str> = None,
+    pages: Option<Vec<HtmlPageSpec>> = None,
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    let resolved_pages = if pages != None { pages } else { [html_page("index.html", title, entries, template)] }
+    let templates = [p.template for p in resolved_pages if p.template != None]
+    _rolldown_plugin(
+        name: name,
+        builtin: true,
+        plugin_name: "html",
+        scope: "bundle",
+        public_path: public_path,
+        pages: resolved_pages,
+        template_files: templates,
+        visibility: visibility,
+    )
+}
+
+fn banner_plugin(name: str, text: str, visibility: Vec<str> = ["PUBLIC"]) {
+    _rolldown_plugin(
+        name: name,
+        builtin: true,
+        plugin_name: "banner",
+        scope: "bundle",
+        options: { "text": text },
+        visibility: visibility,
+    )
+}
+
+rule extract_archive(src: File, strip_prefix: str = "") {
+    let out = ctx.actions.extract(archive: src, strip_prefix: strip_prefix, out: ctx.name)
+    return [DefaultInfo { outputs: [out] }]
+}
+
+// Wraps an @weld_rules//rules/npm:defs.weld `npm_package` target, an extracted directory,
+// or checked-in `package_json` + `srcs` as a linkable RolldownInfo target.
+fn npm_linkable(spec, artifact: Artifact) {
+    return { "spec": spec, "compiled_dev": None, "compiled_prod": None, "has_custom": false, "artifacts": [artifact] }
+}
+
+rule rolldown_npm_lib(
+    pkg: Option<Dep> = None,
+    pkg_dir: Option<Dep> = None,
+    package_json: Option<File> = None,
+    srcs: Vec<File> = [],
+    package_name: str = "",
+    deps: Vec<Dep> = [],
+    exports: Map<str, str> = {},
+) {
+    if pkg != None {
+        let info = pkg.NpmPackageInfo
+        let name = if package_name != "" { package_name } else { info.pkg_name }
+        let entries = [npm_linkable(npm_spec_of(e), e.tree) for e in info.all_packages]
+        return [
+            DefaultInfo { outputs: [info.tree] },
+            info,
+            RolldownInfo {
+                id: info.key,
+                name: name,
+                surface: { "id": info.key, "name": info.pkg_name, "directory": "", "deps": {}, "surface_only": true },
+                libraries: entries,
+                typed_libraries: entries,
+            },
+        ]
+    }
+    let dir = if pkg_dir != None { pkg_dir.outputs[0] } else { stage_npm_dir(ctx, package_json, srcs) }
+    let id = ctx.label.raw_target
+    let name = if package_name != "" { package_name } else { ctx.name }
+    let dep_entries = [{ "id": d.RolldownInfo.id, "name": d.RolldownInfo.name } for d in deps]
+    let spec = { "id": id, "name": name, "directory": dir, "dep_entries": dep_entries, "exports": exports }
+    let libs = tset(items: [npm_linkable(spec, dir)], children: [d.RolldownInfo.libraries for d in deps])
+    let typed = tset(items: [npm_linkable(spec, dir)], children: [d.RolldownInfo.typed_libraries for d in deps])
+    return [
+        DefaultInfo { outputs: [dir] },
+        RolldownInfo {
+            id: id,
+            name: name,
+            surface: { "id": id, "name": name, "directory": "", "deps": {}, "surface_only": true },
+            libraries: libs,
+            typed_libraries: typed,
+        },
+    ]
+}
+
+fn npm_spec_of(entry) {
+    return {
+        "key": entry.key,
+        "pkg_name": entry.pkg_name,
+        "version": entry.version,
+        "tree": entry.tree,
+        "direct_deps": entry.direct_deps,
+        "bins": entry.bins,
+    }
+}
+
+fn stage_npm_dir(ctx, package_json: Option<File>, srcs: Vec<File>) -> Artifact {
+    if package_json == None { fail("rolldown_npm_lib requires `pkg`, `pkg_dir`, or `package_json`") }
+    let manifest = ctx.actions.write_json(
+        out: "npm_dir.manifest.json",
+        content: {
+            "pkg": ctx.label.package,
+            "package_json": package_json.short_path,
+            "package_json_file": package_json,
+            "srcs": [{ "short_path": s.short_path, "file": s } for s in srcs],
+        },
+        with_inputs: true,
+    )
+    let script = ctx.actions.write(out: "stage_npm_dir.mjs", content: STAGE_DIR_SCRIPT)
+    return ctx.actions.run(
+        runtime: ["node"],
+        cmd: ["node", script, manifest, "$(out)"],
+        env: { PATH: "/usr/bin:/bin", HOME: "$(scratch)/home" },
+        inputs: [manifest, script, package_json] + srcs,
+        is_dir: true,
+        out: "package",
+    )
+}
+
+test_rule npm_lock_test(lockfile: File, generated: File, npm_tool: Dep = NPM_TOOL) {
+    let cmd = [npm_tool.RunInfo.args[0], "lock", lockfile, "--out", generated, "--check"]
+    return [
+        DefaultInfo {},
+        TestInfo { command: cmd, hidden: [npm_tool.RunInfo.args[0], lockfile, generated] },
+    ]
+}
+
+fn plugin_use_entry(plugin, node, may_match_nothing: bool) {
+    return {
+        "name": plugin.plugin_name,
+        "builtin": plugin.builtin,
+        "scope": plugin.scope,
+        "modes": plugin.modes,
+        "options": plugin.options,
+        "default_input_names": plugin.default_input_names,
+        "default_input_files": plugin.default_input_files,
+        "virtual_modules": plugin.virtual_modules,
+        "tool_names": plugin.tool_names,
+        "tool_commands": plugin.tool_commands,
+        "tool_file_names": plugin.tool_file_names,
+        "tool_file_values": plugin.tool_file_values,
+        "tsconfig": plugin.tsconfig,
+        "has_runtime_deps": plugin.runtime_deps != [],
+        "public_path": plugin.public_path,
+        "pages": plugin.pages,
+        "template_files": plugin.template_artifacts,
+        "node": if plugin.builtin { None } else { node },
+        "may_match_nothing": may_match_nothing,
+    }
+}
+
+fn plugin_artifacts(plugins, tc) -> Vec<Artifact> {
+    let inputs = tset(children: [p.default_input_files + p.tool_artifacts + p.tool_file_values + p.template_artifacts for p in plugins])
+    let node_list = if has_custom(plugins) && tc.node_artifact != None { [tc.node_artifact] } else { [] }
+    return tset(items: inputs + node_list)
+}
+
+fn has_custom(plugins) -> bool {
+    for p in plugins {
+        if !p.builtin { return true }
+    }
+    return false
+}
+
+fn pick_runner(runner_attr: Option<Dep>, tc, needs_custom: bool) {
+    if runner_attr != None { return runner_attr.RunInfo.args[0] }
+    return if needs_custom { tc.runner } else { tc.stock_runner }
+}
+
+fn node_arg(tc) {
+    return if tc.node_artifact != None { tc.node_artifact } else { tc.node_path }
+}
+
+fn node_env(tc) -> Map<str, str> {
+    return if tc.node_artifact != None { {} } else { { PATH: DEFAULT_PATH } }
+}
+
+fn src_entry(ctx, f: Artifact) {
+    return { "repo": ctx.label.repo, "pkg": ctx.label.package, "short_path": f.short_path, "file": f }
+}
+
+fn effective_tsconfig(own: Option<Dep>, plugins, tc) -> Option<TsConfigOptions> {
+    if own != None { return own.TsConfigInfo.options }
+    for p in plugins {
+        if p.tsconfig != None { return p.tsconfig }
+    }
+    return tc.default_tsconfig
+}
+
+fn dep_entries_for(deps: Vec<Dep>, keep_deps: Vec<Dep>, plugins) -> Vec<DepEntry> {
+    let own = [DepEntry { id: d.RolldownInfo.id, name: d.RolldownInfo.name, keep: false } for d in deps]
+    let kept = [DepEntry { id: d.RolldownInfo.id, name: d.RolldownInfo.name, keep: true } for d in keep_deps]
+    let runtime = tset(children: [[DepEntry { id: r.id, name: r.name, keep: true } for r in p.runtime_deps] for p in plugins])
+    return own + kept + runtime
+}
+
+fn library_info(spec, raw_artifacts: Vec<Artifact>, compiled_dev, compiled_prod, custom: bool, dep_infos, type_infos) {
+    let entry = { "spec": spec, "artifacts": raw_artifacts, "compiled_dev": compiled_dev, "compiled_prod": compiled_prod, "has_custom": custom }
+    let libs = tset(items: [entry], children: [d.libraries for d in dep_infos])
+    let typed = tset(items: [entry], children: [d.typed_libraries for d in dep_infos + type_infos])
+    return RolldownInfo {
+        id: spec.id,
+        name: spec.name,
+        surface: { "id": spec.id, "name": spec.name, "src_files": spec.src_files, "export_files": spec.export_files, "surface_only": true },
+        libraries: libs,
+        typed_libraries: typed,
+    }
+}
+
+fn link_entry(e, mode: str, raw: bool) {
+    let compiled = if mode == "development" { e.compiled_dev } else { e.compiled_prod }
+    if compiled != None && !raw {
+        return {
+            "spec": {
+                "id": e.spec.id, "name": e.spec.name, "src_files": e.spec.src_files,
+                "export_files": e.spec.export_files, "dep_entries": e.spec.dep_entries,
+                "define": e.spec.define, "tsconfig": e.spec.tsconfig, "module_types": e.spec.module_types,
+                "side_effect_files": e.spec.side_effect_files, "platforms": e.spec.platforms,
+                "bundle_imports": e.spec.bundle_imports, "keep_deps": e.spec.keep_deps,
+                "compiled": compiled,
+            },
+            "custom": false,
+            "artifacts": [compiled],
+        }
+    }
+    return { "spec": e.spec, "custom": e.has_custom, "artifacts": e.artifacts }
+}
+
+fn any_true(flags: Vec<bool>) -> bool {
+    for f in flags {
+        if f { return true }
+    }
+    return false
+}
+
+fn link_specs(entries, mode: str, raw: bool) {
+    let linked = [link_entry(e, mode, raw) for e in entries]
+    return {
+        "specs": [item.spec for item in linked],
+        "needs_custom": any_true([item.custom for item in linked]),
+        "artifacts": tset(children: [item.artifacts for item in linked]),
+    }
+}
+
+fn run_imports_check(ctx, runner, tc, spec, srcs: Vec<Artifact>, plugins, dep_infos, associates: Vec<str>, allow_node: bool) -> Artifact {
+    let check_json = ctx.actions.write_json(
+        out: "check.json",
+        content: {
+            "library": spec,
+            "all_libraries": [d.surface for d in dep_infos],
+            "associates": associates,
+            "allow_node_builtins": allow_node,
+        },
+        with_inputs: true,
+    )
+    return ctx.actions.run(
+        cmd: [runner, "check", "--spec", check_json, "--out", "$(out)"],
+        inputs: [runner, check_json] + srcs + plugin_artifacts(plugins, tc),
+        env: node_env(tc),
+        runtime: ["node"],
+        out: "checked.json",
+        category: "rolldown_check",
+    )
+}
+
+fn run_typecheck(ctx, tc, enabled: Option<bool>, info, tsconfig_opts, platforms: Vec<str>, plugins, associates: Vec<str>) -> Vec<Artifact> {
+    let active = if enabled == None { tc.default_typecheck } else { enabled }
+    if !active { return [] }
+    let typings = tset(children: [p.typings for p in plugins])
+    let typed_files = tset(children: [e.artifacts for e in info.typed_libraries])
+    let spec_json = ctx.actions.write_json(
+        out: "typecheck.json",
+        content: {
+            "library": info.id,
+            "all_libraries": [e.spec for e in info.typed_libraries],
+            "options": if tsconfig_opts != None { tsconfig_opts } else { TsConfigOptions {} },
+            "associates": associates,
+            "typings_list": typings,
+        },
+        with_inputs: true,
+    )
+    let out = ctx.actions.run(
+        cmd: [tc.typechecker, "--spec", spec_json, "--out", "$(out)"],
+        inputs: [tc.typechecker, spec_json] + typed_files + [t.file for t in typings],
+        out: "typechecked.json",
+        category: "rolldown_typecheck",
+    )
+    return [out]
+}
+
+rule rolldown_lib(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    keep_deps: Vec<Dep> = [],
+    types: Vec<Dep> = [],
+    plugins: Vec<Dep> = [],
+    runner: Option<Dep> = None,
+    tsconfig: Option<Dep> = None,
+    typecheck: Option<bool> = None,
+    module_name: str = "",
+    exports: Map<str, File> = {},
+    prebundle: bool = false,
+    define: Map<str, str> = {},
+    module_types: Map<str, str> = {},
+    side_effects: Option<Vec<File>> = None,
+    platforms: Vec<str> = PLATFORMS,
+    bundle_imports: Vec<str> = [],
+    tc: Dep = toolchain_dep("rolldown"),
+) {
+    let chain = tc.RolldownToolchainInfo
+    let plugin_infos = [p.RolldownPluginInfo for p in plugins]
+    let tsconfig_opts = effective_tsconfig(tsconfig, plugin_infos, chain)
+    let dep_entries = dep_entries_for(deps, keep_deps, plugin_infos)
+    let runtime_infos = tset(children: [p.runtime_deps for p in plugin_infos])
+    let dep_infos = [d.RolldownInfo for d in deps + keep_deps] + runtime_infos
+    let type_infos = [t.RolldownInfo for t in types]
+    let spec = {
+        "id": ctx.label.raw_target,
+        "name": module_name,
+        "src_files": [src_entry(ctx, s) for s in srcs],
+        "export_files": exports,
+        "dep_entries": dep_entries,
+        "type_entries": [{ "id": t.id, "name": t.name } for t in type_infos],
+        "define": define,
+        "tsconfig": if tsconfig_opts != None { tsconfig_opts } else { TsConfigOptions {} },
+        "module_types": module_types,
+        "side_effect_files": if side_effects == None { None } else { [src_entry(ctx, s) for s in side_effects] },
+        "platforms": platforms,
+        "plugins": [plugin_use_entry(p, node_arg(chain), false) for p in plugin_infos],
+        "bundle_imports": bundle_imports,
+        "keep_deps": [],
+    }
+    let custom = has_custom(plugin_infos)
+    let chosen_runner = pick_runner(runner, chain, custom)
+    let compile_spec = if prebundle { ctx.actions.write_json(out: "compile.json", content: spec, with_inputs: true) } else { None }
+    let compile_inputs = [chosen_runner, compile_spec] + srcs + plugin_artifacts(plugin_infos, chain)
+    let dev_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "development", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: ["node"], is_dir: true, out: "development", category: "rolldown_compile", identifier: "development") } else { None }
+    let prod_out = if prebundle { ctx.actions.run(cmd: [chosen_runner, "compile", "--spec", compile_spec, "--mode", "production", "--out", "$(out)"], inputs: compile_inputs, env: node_env(chain), runtime: ["node"], is_dir: true, out: "production", category: "rolldown_compile", identifier: "production") } else { None }
+    let info = library_info(spec, srcs + plugin_artifacts(plugin_infos, chain), dev_out, prod_out, custom, dep_infos, type_infos)
+    let checked = run_imports_check(ctx, chosen_runner, chain, spec, srcs, plugin_infos, dep_infos, [], false)
+    let typechecked = run_typecheck(ctx, chain, typecheck, info, tsconfig_opts, platforms, plugin_infos, [])
+    let outputs = if prebundle { [dev_out, prod_out] } else { srcs }
+    return [
+        DefaultInfo { outputs: outputs },
+        ValidationInfo { validations: [checked] + typechecked },
+        info,
+    ]
+}
+
+fn bundle_sub_targets(out: Artifact, names: Vec<str>, format: str, sourcemap, stable_styles: bool, filenames_opt: Option<FilenamesSpec>, has_html: bool) {
+    if filenames_opt != None {
+        return if has_html { { "index.html": out.project("index.html") } } else { {} }
+    }
+    let ext = match format {
+        "cjs" => "cjs"
+        "iife" => "js"
+        _ => "mjs"
+    }
+    let has_map = sourcemap != false && sourcemap != None && sourcemap != "inline"
+    // Weldlang lacks dict comprehensions; materialize sub_targets for 1- or 2-entry bundles.
+    let sub = {}
+    if names == [] { return sub }
+    let a = names[0]
+    if names == [a] {
+        if has_map && stable_styles && has_html {
+            return { "$a.$ext": out.project("$a.$ext"), "$a.$ext.map": out.project("$a.$ext.map"), "$a.css": out.project("$a.css"), "index.html": out.project("index.html") }
+        }
+        if has_map && stable_styles {
+            return { "$a.$ext": out.project("$a.$ext"), "$a.$ext.map": out.project("$a.$ext.map"), "$a.css": out.project("$a.css") }
+        }
+        if has_map && has_html {
+            return { "$a.$ext": out.project("$a.$ext"), "$a.$ext.map": out.project("$a.$ext.map"), "index.html": out.project("index.html") }
+        }
+        if stable_styles && has_html {
+            return { "$a.$ext": out.project("$a.$ext"), "$a.css": out.project("$a.css"), "index.html": out.project("index.html") }
+        }
+        if has_map { return { "$a.$ext": out.project("$a.$ext"), "$a.$ext.map": out.project("$a.$ext.map") } }
+        if stable_styles { return { "$a.$ext": out.project("$a.$ext"), "$a.css": out.project("$a.css") } }
+        if has_html { return { "$a.$ext": out.project("$a.$ext"), "index.html": out.project("index.html") } }
+        return { "$a.$ext": out.project("$a.$ext") }
+    }
+    let b = names[1]
+    if names == [a, b] && stable_styles {
+        return { "$a.$ext": out.project("$a.$ext"), "$b.$ext": out.project("$b.$ext"), "$a.css": out.project("$a.css"), "$b.css": out.project("$b.css") }
+    }
+    if names == [a, b] {
+        return { "$a.$ext": out.project("$a.$ext"), "$b.$ext": out.project("$b.$ext") }
+    }
+    return sub
+}
+
+fn has_html_plugin(plugins) -> bool {
+    for p in plugins {
+        if p.builtin && p.plugin_name == "html" { return true }
+    }
+    return false
+}
+
+fn build_bundle(ctx, raw: bool, dev: bool, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc) {
+    let chain = tc.RolldownToolchainInfo
+    let targets = if entry != None { [entry] } else { entries }
+    let names = if entry != None { [ctx.name] } else { entry_names }
+    let infos = [d.RolldownInfo for d in targets]
+    let plugin_infos = [p.RolldownPluginInfo for p in plugins]
+    let all_entries = tset(children: [i.libraries for i in infos])
+    let linked = link_specs(all_entries, mode, raw)
+    let needs_custom = has_custom(plugin_infos) || linked.needs_custom
+    let chosen_runner = pick_runner(runner, chain, needs_custom)
+    let spec = {
+        "label": ctx.label.raw_target,
+        "entry_names": names,
+        "entry_libs": [i.id for i in infos],
+        "all_libraries": linked.specs,
+        "platform": platform,
+        "mode": mode,
+        "format": format,
+        "target": target,
+        "define": define,
+        "plugins": [plugin_use_entry(p, node_arg(chain), false) for p in plugin_infos],
+        "minify": minify,
+        "sourcemap": sourcemap,
+        "code_splitting": code_splitting,
+        "filenames": filenames,
+        "keep_names": keep_names,
+        "entry_exports": entry_exports,
+        "url_assets": url_assets,
+        "lazy_barrel": lazy_barrel,
+        "fail_on_warnings": fail_on_warnings,
+        "stable_stylesheets": stable_stylesheets,
+        "single_file": single_file,
+        "strict_execution_order": strict_execution_order,
+        "static_names": static_names,
+        "static_files": static_files,
+        "dev": dev,
+    }
+    let spec_file = ctx.actions.write_json(out: if dev { "watched.json" } else { "bundle.json" }, content: spec, with_inputs: true)
+    let inputs = tset(items: [chosen_runner, spec_file] + linked.artifacts + plugin_artifacts(plugin_infos, chain) + static_files)
+    return { "runner": chosen_runner, "spec_file": spec_file, "inputs": inputs, "names": names, "has_html": has_html_plugin(plugin_infos), "env": node_env(chain) }
+}
+
+rule _rolldown_bundle(
+    entry: Option<Dep> = None,
+    entry_names: Vec<str> = [],
+    entries: Vec<Dep> = [],
+    plugins: Vec<Dep> = [],
+    runner: Option<Dep> = None,
+    platform: str = "browser",
+    format: str = "esm",
+    target: str = "",
+    define: Map<str, str> = {},
+    minify: any = None,
+    sourcemap: any = false,
+    code_splitting: Option<CodeSplittingSpec> = None,
+    filenames: Option<FilenamesSpec> = None,
+    keep_names: Option<bool> = None,
+    entry_exports: Option<bool> = None,
+    url_assets: bool = false,
+    lazy_barrel: bool = false,
+    fail_on_warnings: bool = false,
+    stable_stylesheets: bool = false,
+    single_file: bool = false,
+    mode: str = "production",
+    force_raw: bool = false,
+    strict_execution_order: bool = false,
+    static_names: Vec<str> = [],
+    static_files: Vec<File> = [],
+    tc: Dep = toolchain_dep("rolldown"),
+) {
+    let b = build_bundle(ctx, force_raw, false, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc)
+    let out = ctx.actions.run(
+        cmd: [b.runner, "bundle", "--spec", b.spec_file, "--out", "$(out)"],
+        inputs: b.inputs,
+        env: b.env, runtime: ["node"], is_dir: true, out: "dist",
+        category: "rolldown_bundle",
+    )
+    let sub = bundle_sub_targets(out, b.names, format, sourcemap, stable_stylesheets, filenames, b.has_html)
+    return [DefaultInfo { outputs: [out], sub_targets: sub }]
+}
+
+rule _rolldown_dev(
+    entry: Option<Dep> = None,
+    entry_names: Vec<str> = [],
+    entries: Vec<Dep> = [],
+    plugins: Vec<Dep> = [],
+    runner: Option<Dep> = None,
+    platform: str = "browser",
+    format: str = "esm",
+    target: str = "",
+    define: Map<str, str> = {},
+    minify: any = None,
+    sourcemap: any = true,
+    code_splitting: Option<CodeSplittingSpec> = None,
+    filenames: Option<FilenamesSpec> = None,
+    keep_names: Option<bool> = None,
+    entry_exports: Option<bool> = None,
+    url_assets: bool = false,
+    lazy_barrel: bool = false,
+    fail_on_warnings: bool = false,
+    stable_stylesheets: bool = false,
+    single_file: bool = false,
+    mode: str = "development",
+    force_raw: bool = false,
+    strict_execution_order: bool = false,
+    static_names: Vec<str> = [],
+    static_files: Vec<File> = [],
+    tc: Dep = toolchain_dep("rolldown"),
+) {
+    let b = build_bundle(ctx, force_raw, true, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc)
+    let out = ctx.actions.run(
+        cmd: [b.runner, "bundle", "--spec", b.spec_file, "--out", "$(out)"],
+        inputs: b.inputs,
+        env: b.env, runtime: ["node"], is_dir: true, out: "dist",
+        category: "rolldown_bundle",
+    )
+    return [DefaultInfo { outputs: [out] }, RunInfo { args: [b.runner, "serve", "--bundle", out, "--spec", b.spec_file], hidden: [b.runner, out, b.spec_file] }]
+}
+
+rule _rolldown_dev_watch(
+    entry: Option<Dep> = None,
+    entry_names: Vec<str> = [],
+    entries: Vec<Dep> = [],
+    plugins: Vec<Dep> = [],
+    runner: Option<Dep> = None,
+    platform: str = "browser",
+    format: str = "esm",
+    target: str = "",
+    define: Map<str, str> = {},
+    minify: any = None,
+    sourcemap: any = true,
+    code_splitting: Option<CodeSplittingSpec> = None,
+    filenames: Option<FilenamesSpec> = None,
+    keep_names: Option<bool> = None,
+    entry_exports: Option<bool> = None,
+    url_assets: bool = false,
+    lazy_barrel: bool = false,
+    fail_on_warnings: bool = false,
+    stable_stylesheets: bool = false,
+    single_file: bool = false,
+    mode: str = "development",
+    force_raw: bool = false,
+    strict_execution_order: bool = false,
+    static_names: Vec<str> = [],
+    static_files: Vec<File> = [],
+    tc: Dep = toolchain_dep("rolldown"),
+) {
+    let b = build_bundle(ctx, true, true, entry, entry_names, entries, plugins, runner, platform, format, target, define, minify, sourcemap, code_splitting, filenames, keep_names, entry_exports, url_assets, lazy_barrel, fail_on_warnings, stable_stylesheets, single_file, mode, strict_execution_order, static_names, static_files, tc)
+    return [DefaultInfo { outputs: [b.spec_file] }, RunInfo { args: [b.runner, "dev", "--spec", b.spec_file], hidden: b.inputs }]
+}
+
+fn rolldown_bundle(
+    name: str,
+    entry: Option<str> = None,
+    entry_names: Vec<str> = [],
+    entries: Vec<str> = [],
+    plugins: Vec<str> = [],
+    runner: Option<str> = None,
+    platform: str = "browser",
+    format: str = "esm",
+    target: str = "",
+    define: Map<str, str> = {},
+    minify: any = None,
+    sourcemap: any = false,
+    code_splitting: Option<CodeSplittingSpec> = None,
+    filenames: Option<FilenamesSpec> = None,
+    keep_names: Option<bool> = None,
+    entry_exports: Option<bool> = None,
+    url_assets: bool = false,
+    lazy_barrel: bool = false,
+    fail_on_warnings: bool = false,
+    stable_stylesheets: bool = false,
+    single_file: bool = false,
+    mode: str = "production",
+    force_raw: bool = false,
+    strict_execution_order: bool = false,
+    static_names: Vec<str> = [],
+    static_files: Vec<str> = [],
+    tc: any = toolchain_dep("rolldown"),
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    if (entry != None) == (entries != []) {
+        fail("rolldown_bundle($name): set exactly one of `entry` and `entries`")
+    }
+    let raw = force_raw || read_config("rolldown", "force_raw", "false") == "true"
+    _rolldown_bundle(
+        name: name, entry: entry, entry_names: entry_names, entries: entries, plugins: plugins,
+        runner: runner, platform: platform, format: format, target: target, define: define,
+        minify: minify, sourcemap: sourcemap, code_splitting: code_splitting, filenames: filenames,
+        keep_names: keep_names, entry_exports: entry_exports, url_assets: url_assets,
+        lazy_barrel: lazy_barrel, fail_on_warnings: fail_on_warnings,
+        stable_stylesheets: stable_stylesheets, single_file: single_file, mode: mode,
+        force_raw: raw, strict_execution_order: strict_execution_order,
+        static_names: static_names, static_files: static_files,
+        tc: tc, visibility: visibility,
+    )
+    if platform == "browser" && format != "cjs" {
+        let dev_names = if entry != None { [name] } else { entry_names }
+        let dev_entries = if entry != None { [entry] } else { entries }
+        _rolldown_dev(
+            name: "${name}_dev", entry: None, entry_names: dev_names, entries: dev_entries,
+            plugins: plugins, runner: runner, platform: platform, format: format, target: target,
+            define: define, minify: None, sourcemap: true, code_splitting: code_splitting,
+            filenames: filenames, keep_names: keep_names, entry_exports: entry_exports,
+            url_assets: url_assets, lazy_barrel: lazy_barrel, fail_on_warnings: fail_on_warnings,
+            stable_stylesheets: stable_stylesheets, single_file: single_file, mode: "development",
+            force_raw: raw, strict_execution_order: strict_execution_order,
+            static_names: static_names, static_files: static_files,
+            tc: tc, visibility: visibility,
+        )
+        _rolldown_dev_watch(
+            name: "${name}_dev_watch", entry: None, entry_names: dev_names, entries: dev_entries,
+            plugins: plugins, runner: runner, platform: platform, format: format, target: target,
+            define: define, minify: None, sourcemap: true, code_splitting: code_splitting,
+            filenames: filenames, keep_names: keep_names, entry_exports: entry_exports,
+            url_assets: url_assets, lazy_barrel: lazy_barrel, fail_on_warnings: fail_on_warnings,
+            stable_stylesheets: stable_stylesheets, single_file: single_file, mode: "development",
+            force_raw: true, strict_execution_order: strict_execution_order,
+            static_names: static_names, static_files: static_files,
+            tc: tc, visibility: visibility,
+        )
+    }
+}
+
+fn build_test(ctx, raw: bool, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env_name: str, omit_css: bool, screenshot: bool, static_names, static_files, mode: str, tc, dom: Dep) {
+    let chain = tc.RolldownToolchainInfo
+    if screenshot && env_name != "browser" { fail("${ctx.label.raw_target}: `screenshot` needs `env = \"browser\"`") }
+    let platform = if env_name == "node" { "node" } else { "browser" }
+    let plugin_infos = [p.RolldownPluginInfo for p in plugins]
+    let lib_plugins = [p for p in plugin_infos if p.scope == "lib" || p.scope == "both"]
+    let bundle_plugins = [p for p in plugin_infos if p.scope == "bundle" || p.scope == "both"]
+    let dep_entries = dep_entries_for(deps, associates, lib_plugins)
+    let runtime_infos = tset(children: [p.runtime_deps for p in lib_plugins])
+    let dep_infos = [d.RolldownInfo for d in deps + associates] + runtime_infos
+    let type_infos = [t.RolldownInfo for t in types]
+    let associate_ids = [a.RolldownInfo.id for a in associates]
+    let tsconfig_opts = effective_tsconfig(tsconfig, lib_plugins, chain)
+    let virtuals = tset(children: [p.virtual_modules for p in bundle_plugins])
+    let allow_node = env_name != "browser"
+    let lib_spec = {
+        "id": ctx.label.raw_target,
+        "name": "",
+        "src_files": [src_entry(ctx, s) for s in srcs],
+        "export_files": {},
+        "dep_entries": dep_entries,
+        "type_entries": [{ "id": t.id, "name": t.name } for t in type_infos],
+        "define": {},
+        "tsconfig": if tsconfig_opts != None { tsconfig_opts } else { TsConfigOptions {} },
+        "module_types": {},
+        "side_effect_files": None,
+        "platforms": [platform],
+        "plugins": [plugin_use_entry(p, node_arg(chain), p.scope == "both") for p in lib_plugins],
+        "bundle_imports": virtuals,
+        "keep_deps": [],
+    }
+    let lib_art = srcs + plugin_artifacts(lib_plugins, chain)
+    let info = library_info(lib_spec, lib_art, None, None, has_custom(lib_plugins), dep_infos, type_infos)
+    let linked = link_specs(info.libraries, mode, raw)
+    let chosen_runner = pick_runner(runner, chain, has_custom(plugin_infos) || linked.needs_custom)
+    let bundle_spec = {
+        "label": ctx.label.raw_target,
+        "owner_library": info.id,
+        "discover_tests": true,
+        "all_libraries": linked.specs,
+        "platform": platform,
+        "mode": mode,
+        "format": "esm",
+        "minify": false,
+        "sourcemap": true,
+        "plugins": [plugin_use_entry(p, node_arg(chain), false) for p in bundle_plugins],
+        "static_names": static_names,
+        "static_files": static_files,
+        "associates": associate_ids,
+        "allow_node_builtins": allow_node,
+        "omit_css": omit_css,
+    }
+    let spec_file = ctx.actions.write_json(out: "test_bundle.json", content: bundle_spec, with_inputs: true)
+    let bundle_inputs = tset(items: [chosen_runner, spec_file] + linked.artifacts + plugin_artifacts(bundle_plugins, chain) + static_files)
+    let browser = read_root_config("rolldown", "browser", DEFAULT_BROWSER)
+    let dom_js = dom.outputs[0].project("happy_dom.mjs")
+    let opts = ["--env", env_name] +
+        (if env_name != "browser" { ["--node", node_arg(chain)] } else { ["--browser", browser] }) +
+        (if env_name == "happy-dom" { ["--dom", dom_js] } else { [] }) +
+        (if screenshot { ["--screenshot"] } else { [] })
+    let hidden = [chosen_runner, spec_file] +
+        (if env_name != "browser" && chain.node_artifact != None { [chain.node_artifact] } else { [] }) +
+        (if env_name == "happy-dom" { [dom_js] } else { [] })
+    let runtimes = if env_name == "browser" { ["chrome"] } else { if chain.node_artifact != None { [] } else { ["node"] } }
+    let env = if env_name == "browser" || chain.node_artifact == None { { PATH: DEFAULT_PATH } } else { {} }
+    let checked = run_imports_check(ctx, chosen_runner, chain, lib_spec, srcs, lib_plugins, dep_infos, associate_ids, allow_node)
+    let typechecked = run_typecheck(ctx, chain, typecheck, info, tsconfig_opts, [platform], plugin_infos, associate_ids)
+    return {
+        "runner": chosen_runner, "spec_file": spec_file, "bundle_inputs": bundle_inputs, "opts": opts, "hidden": hidden,
+        "env": env, "runtimes": runtimes, "validations": [checked] + typechecked,
+    }
+}
+
+test_rule _rolldown_test(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    associates: Vec<Dep> = [],
+    types: Vec<Dep> = [],
+    plugins: Vec<Dep> = [],
+    runner: Option<Dep> = None,
+    tsconfig: Option<Dep> = None,
+    typecheck: Option<bool> = None,
+    env: str = "happy-dom",
+    omit_css: bool = false,
+    screenshot: bool = false,
+    static_names: Vec<str> = [],
+    static_files: Vec<File> = [],
+    mode: str = "development",
+    force_raw: bool = false,
+    tc: Dep = toolchain_dep("rolldown"),
+    dom: Dep = HAPPY_DOM,
+) {
+    let t = build_test(ctx, force_raw, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env, omit_css, screenshot, static_names, static_files, mode, tc, dom)
+    let bundle = ctx.actions.run(
+        cmd: [t.runner, "bundle", "--spec", t.spec_file, "--out", "$(out)"],
+        inputs: t.bundle_inputs,
+        env: node_env(tc.RolldownToolchainInfo), runtime: ["node"], is_dir: true, out: "dist",
+        category: "rolldown_bundle",
+    )
+    let command = [t.runner, "test", "--bundle", bundle, "--spec", t.spec_file] + t.opts
+    return [
+        DefaultInfo { outputs: [bundle] },
+        ValidationInfo { validations: t.validations },
+        RunInfo { args: command, hidden: [bundle] + t.hidden },
+        TestInfo { command: command, env: t.env, hidden: [bundle] + t.hidden, runtime: t.runtimes },
+    ]
+}
+
+rule _rolldown_test_watch(
+    srcs: Vec<File>,
+    deps: Vec<Dep> = [],
+    associates: Vec<Dep> = [],
+    types: Vec<Dep> = [],
+    plugins: Vec<Dep> = [],
+    runner: Option<Dep> = None,
+    tsconfig: Option<Dep> = None,
+    typecheck: Option<bool> = None,
+    env: str = "happy-dom",
+    omit_css: bool = false,
+    screenshot: bool = false,
+    static_names: Vec<str> = [],
+    static_files: Vec<File> = [],
+    mode: str = "development",
+    force_raw: bool = false,
+    tc: Dep = toolchain_dep("rolldown"),
+    dom: Dep = HAPPY_DOM,
+) {
+    let t = build_test(ctx, true, srcs, deps, associates, types, plugins, runner, tsconfig, typecheck, env, omit_css, screenshot, static_names, static_files, mode, tc, dom)
+    let command = [t.runner, "watch-tests", "--spec", t.spec_file] + t.opts
+    return [DefaultInfo { outputs: [t.spec_file] }, RunInfo { args: command, hidden: tset(items: t.bundle_inputs + t.hidden) }]
+}
+
+fn rolldown_test(
+    name: str,
+    srcs: Vec<str>,
+    deps: Vec<str> = [],
+    associates: Vec<str> = [],
+    types: Vec<str> = [],
+    plugins: Vec<str> = [],
+    runner: Option<str> = None,
+    tsconfig: Option<str> = None,
+    typecheck: Option<bool> = None,
+    env: str = "happy-dom",
+    omit_css: bool = false,
+    screenshot: bool = false,
+    static_names: Vec<str> = [],
+    static_files: Vec<str> = [],
+    mode: str = "development",
+    force_raw: bool = false,
+    tc: any = toolchain_dep("rolldown"),
+    visibility: Vec<str> = ["PUBLIC"],
+) {
+    let raw = force_raw || read_config("rolldown", "force_raw", "false") == "true"
+    _rolldown_test(
+        name: name, srcs: srcs, deps: deps, associates: associates, types: types,
+        plugins: plugins, runner: runner, tsconfig: tsconfig, typecheck: typecheck,
+        env: env, omit_css: omit_css, screenshot: screenshot,
+        static_names: static_names, static_files: static_files,
+        mode: mode, force_raw: raw, tc: tc, visibility: visibility,
+    )
+    _rolldown_test_watch(
+        name: "${name}_watch", srcs: srcs, deps: deps, associates: associates, types: types,
+        plugins: plugins, runner: runner, tsconfig: tsconfig, typecheck: typecheck,
+        env: env, omit_css: omit_css, screenshot: screenshot,
+        static_names: static_names, static_files: static_files,
+        mode: mode, force_raw: true, tc: tc, visibility: visibility,
+    )
+}

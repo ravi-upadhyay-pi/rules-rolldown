@@ -1,18 +1,30 @@
 //! Compiler options written by the build rules, using their attribute names.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Options that change compiled JavaScript. The runner and the type checker both apply them.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EmitOptions {
+    #[serde(deserialize_with = "null_as_default")]
     pub jsx: Jsx,
     pub jsx_import_source: Option<String>,
     pub jsx_factory: Option<String>,
     pub jsx_fragment_factory: Option<String>,
+    #[serde(deserialize_with = "null_as_default")]
     pub experimental_decorators: bool,
+    #[serde(deserialize_with = "null_as_default")]
     pub emit_decorator_metadata: bool,
     pub use_define_for_class_fields: Option<bool>,
+    #[serde(deserialize_with = "null_as_default")]
     pub verbatim_module_syntax: bool,
     /// Mostly affects checking, but also the decorator metadata of nullable types.
     pub strict: Option<bool>,
@@ -64,11 +76,16 @@ pub enum Jsx {
 #[serde(default, deny_unknown_fields)]
 pub struct CheckOptions {
     /// Standard libraries such as `esnext` and `dom`.
+    #[serde(deserialize_with = "null_as_default")]
     pub lib: Vec<String>,
+    #[serde(deserialize_with = "null_as_default")]
     pub isolated_declarations: bool,
+    #[serde(deserialize_with = "null_as_default")]
     pub no_unchecked_indexed_access: bool,
+    #[serde(deserialize_with = "null_as_default")]
     pub exact_optional_property_types: bool,
     pub no_unchecked_side_effect_imports: Option<bool>,
+    #[serde(deserialize_with = "null_as_default")]
     pub erasable_syntax_only: bool,
 }
 

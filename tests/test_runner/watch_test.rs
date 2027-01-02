@@ -72,6 +72,9 @@ fn watch(project: &TempDir, environment: &str) -> Watch {
     command.current_dir(project.path());
     command.args(["watch-tests", "--spec", "spec.json", "--env", environment, "--node"]);
     command.arg(path("NODE")).arg("--dom").arg(path("DOM"));
+    if let Ok(browser) = env::var("ROLLDOWN_BROWSER") {
+        command.arg("--browser").arg(browser);
+    }
     Watch::start(&mut command)
 }
 
@@ -126,7 +129,7 @@ fn watch_stops_test_that_never_ends() {
 #[test]
 fn watch_target_runs_every_file() {
     // Arrange: the target that comes with a test of two files.
-    let command = env::var("WATCH").unwrap();
+    let command = fs::read_to_string(env::var("WATCH").unwrap()).unwrap();
     let mut words = command.split(' ');
 
     // Act: run it once.

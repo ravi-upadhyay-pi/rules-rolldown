@@ -15,6 +15,7 @@ use library_graph::manifest::{
     read_json, write_file,
 };
 use library_graph::resolve::{Graph, Node};
+use library_graph::spec::read_typecheck_spec;
 use library_graph::tsconfig::{CheckOptions, Jsx};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -62,7 +63,7 @@ pub fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<()> {
-    typecheck(&env::current_dir()?, read_json(&args.spec)?)?;
+    typecheck(&env::current_dir()?, read_typecheck_spec(&args.spec)?)?;
     write_file(&args.out, VALIDATION_PASSED)
 }
 

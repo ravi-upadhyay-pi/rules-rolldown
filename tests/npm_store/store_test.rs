@@ -14,7 +14,8 @@ const PACKAGES: [&str; 4] = ["react", "react-dom", "ms", "@demo/clock"];
 #[test]
 fn add_saved_registry_writes_checked_in_index() {
     // Arrange: the index of the checked-in store.
-    let expected: Value = serde_json::from_str(&env::var("STORE_INDEX").unwrap()).unwrap();
+    let expected: Value =
+        serde_json::from_str(&fs::read_to_string(input("STORE_INDEX_FILE")).unwrap()).unwrap();
 
     // Act: add the packages that the checked-in store was made from.
     let files = add(&PACKAGES);
@@ -48,7 +49,7 @@ fn add_transitive_package_writes_no_public_target() {
     // Assert: `ms` is in the store, but nothing outside can use it.
     let public: Vec<_> = files
         .iter()
-        .filter(|(_, content)| content.contains(r#"visibility = ["PUBLIC"]"#))
+        .filter(|(path, content)| path.as_str() != "BUILD" && content.contains(r#"visibility: ["PUBLIC"]"#))
         .map(|(path, _)| path.as_str())
         .collect();
     assert!(files.contains_key("ms/2.1.3/BUILD"));
@@ -64,7 +65,7 @@ fn add(packages: &[&str]) -> BTreeMap<String, String> {
     let store = fixtures.join("npm");
     copy_directory(&input("REGISTRY"), &fixtures);
     copy_directory(&input("TARBALLS"), &store);
-    fs::write(workspace.path().join("WELD"), "").unwrap();
+    fs::write(workspace.path().join("BUILD"), "repo(name: \"test\")\n").unwrap();
     let status = Command::new(input("ROLLDOWN_NPM"))
         .current_dir(&fixtures)
         .arg("add")

@@ -1,0 +1,18 @@
+// A toolchain for checking that targets do not use its custom runner.
+
+rule stock_only_toolchain(base: Dep = toolchain_dep("rolldown")) {
+    let info = base.RolldownToolchainInfo
+    return [
+        DefaultInfo {},
+        RolldownToolchainInfo {
+            default_tsconfig: info.default_tsconfig,
+            default_typecheck: info.default_typecheck,
+            node_artifact: info.node_artifact,
+            node_path: info.node_path,
+            // A program that does not exist only fails the actions that run it.
+            runner: "custom-runner-must-not-run",
+            stock_runner: info.stock_runner,
+            typechecker: info.typechecker,
+        },
+    ]
+}

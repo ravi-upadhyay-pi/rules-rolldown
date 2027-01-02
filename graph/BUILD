@@ -1,32 +1,23 @@
-load("@third_party//rust_rules:defs.bzl", "rust_library", "rust_test")
-load("//rules:rust_deps.bzl", "rust_deps")
+load("@weld_rules//rules/rust:defs.weld", rust)
+load("//rules:rust_deps.weld", rust_deps)
 
-rust_library(
-    name = "graph",
-    srcs = glob(["src/*.rs"]),
-    crate = "library_graph",
-    crate_root = "src/lib.rs",
-    edition = "2024",
-    visibility = [
-        "//runner/...",
-        "//typecheck/...",
-    ],
-    deps = rust_deps(
-        "anyhow",
-        "serde",
-        "serde_json",
-    ),
+const DEPS = rust_deps.crates(["anyhow", "serde", "serde_json"])
+
+rust.library(
+    name: "graph",
+    crate: "library_graph",
+    root: "src/lib.rs",
+    srcs: glob(["src/*.rs"]),
+    edition: "2024",
+    deps: DEPS,
+    visibility: ["//runner/...", "//typecheck/..."],
 )
 
-rust_test(
-    name = "unit_test",
-    srcs = glob(["src/*.rs"]),
-    crate = "library_graph",
-    crate_root = "src/lib.rs",
-    edition = "2024",
-    deps = rust_deps(
-        "anyhow",
-        "serde",
-        "serde_json",
-    ),
+rust.test(
+    name: "unit_test",
+    crate: "library_graph",
+    root: "src/lib.rs",
+    srcs: glob(["src/*.rs"]),
+    edition: "2024",
+    deps: DEPS + rust_deps.crates(["tempfile"]),
 )

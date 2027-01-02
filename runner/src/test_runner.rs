@@ -2,7 +2,8 @@
 
 use crate::engine::{Engine, Event};
 use crate::link::write;
-use crate::manifest::{Bundle, read_json};
+use crate::manifest::Bundle;
+use crate::spec::read_bundle_spec;
 use crate::plugin::Registry;
 use crate::serve::{Response, serve};
 use crate::watch::{Watcher, watch};
@@ -27,7 +28,7 @@ use tempfile::TempDir;
 #[derive(Args, Clone)]
 pub struct TestOptions {
     /// Entry names to run, in order.
-    entries: Vec<String>,
+    pub entries: Vec<String>,
     #[arg(long, value_enum)]
     env: Environment,
     #[arg(long, default_value = "node")]
@@ -126,7 +127,7 @@ pub fn watch_tests(
     registry: &Registry,
     options: TestOptions,
 ) -> Result<()> {
-    let bundle = read_json(spec)?;
+    let bundle = read_bundle_spec(spec)?;
     let tests =
         Tests { root: root.into(), options, engine: Mutex::default(), running: Mutex::default() };
     watch(root, spec, registry, bundle, &tests)

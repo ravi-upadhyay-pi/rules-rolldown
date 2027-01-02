@@ -51,7 +51,7 @@ fn bundle_sourcemap_file_is_linked() {
 
     // Assert: the code names the map, which names the source.
     assert!(code.trim_end().ends_with(link));
-    assert!(map.contains("\"rules_rolldown/tests/output/main.ts\""), "{map}");
+    assert!(map.contains("\"tests/output/main.ts\""), "{map}");
 }
 
 #[test]
